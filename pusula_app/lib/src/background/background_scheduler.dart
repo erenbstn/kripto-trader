@@ -40,12 +40,19 @@ class BackgroundScheduler {
   BackgroundScheduler({
     this.calendar = const BistCalendar(),
     Clock? clock,
-  }) : _clock = clock ?? systemClock;
+    MethodChannel? channel,
+    this.isWebOverride,
+  })  : _clock = clock ?? systemClock,
+        _channel = channel ?? _defaultChannel;
 
-  static const MethodChannel _channel = MethodChannel('app.pusula/background');
+  static const MethodChannel _defaultChannel = MethodChannel('app.pusula/background');
 
   final BistCalendar calendar;
   final Clock _clock;
+  final MethodChannel _channel;
+  final bool? isWebOverride;
+
+  bool get _isWeb => isWebOverride ?? kIsWeb;
 
   static const List<OemBatteryGuideItem> oemGuides = [
     OemBatteryGuideItem(
@@ -95,6 +102,21 @@ class BackgroundScheduler {
     return nextSession?.close ?? nextOpen.add(const Duration(hours: 8, minutes: 10));
   }
 
+  /// Platform kanalını tekil yöntem bazında güvenli çağırır; bir OEM/izin hatası diğer adımları engellemez.
+  Future<({T? value, bool missingPlugin, bool platformFailed})> _invokeSafe<T>(
+    String method, [
+    Object? arguments,
+  ]) async {
+    try {
+      final res = await _channel.invokeMethod<T>(method, arguments);
+      return (value: res, missingPlugin: false, platformFailed: false);
+    } on MissingPluginException {
+      return (value: null, missingPlugin: true, platformFailed: false);
+    } on PlatformException {
+      return (value: null, missingPlugin: false, platformFailed: true);
+    }
+  }
+
   /// Tüm zamanlamaları hesaplar ve Android platform kanalına bildirir.
   Future<BackgroundScheduleSnapshot> syncSchedule({required bool liveMonitorEnabled}) async {
     final now = _clock().toUtc();
@@ -103,20 +125,23 @@ class BackgroundScheduler {
     final bistCloseUtc = nextBistCloseUtc(now);
 
     var batteryIgnored = false;
-    if (!kIsWeb) {
-      try {
-        await _channel.invokeMethod<void>('schedulePeriodicScan', {'intervalMinutes': 15});
-        await _channel.invokeMethod<void>('scheduleExactAlarms', {
+    var liveMonitorActive = liveMonitorEnabled;
+    if (!_isWeb) {
+      final periodicRes = await _invokeSafe<Object?>('schedulePeriodicScan', {'intervalMinutes': 15});
+      if (!periodicRes.missingPlugin) {
+        await _invokeSafe<Object?>('scheduleExactAlarms', {
           'sundayReportMs': sundayUtc.millisecondsSinceEpoch,
           'bistOpenMs': bistOpenUtc.millisecondsSinceEpoch,
           'bistCloseMs': bistCloseUtc.millisecondsSinceEpoch,
         });
-        await _channel.invokeMethod<void>('setLiveMonitor', {'enabled': liveMonitorEnabled});
-        batteryIgnored = (await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations')) ?? false;
-      } on MissingPluginException {
-        // Test ortamında veya masaüstünde kanal bulunmayabilir
-      } on PlatformException {
-        // İzin verilmemişse güvenli devam et
+        final liveRes = await _invokeSafe<bool>('setLiveMonitor', {'enabled': liveMonitorEnabled});
+        if (liveRes.platformFailed) {
+          liveMonitorActive = false;
+        } else if (liveRes.value != null) {
+          liveMonitorActive = liveRes.value!;
+        }
+        final batteryRes = await _invokeSafe<bool>('isIgnoringBatteryOptimizations');
+        batteryIgnored = batteryRes.value ?? false;
       }
     }
 
@@ -125,19 +150,27 @@ class BackgroundScheduler {
       nextSundayReportUtc: sundayUtc,
       nextBistOpenUtc: bistOpenUtc,
       nextBistCloseUtc: bistCloseUtc,
-      liveMonitorActive: liveMonitorEnabled,
+      liveMonitorActive: liveMonitorActive,
       batteryOptimizationIgnored: batteryIgnored,
     );
   }
 
   /// Android sistem pil optimizasyonu muafiyet penceresini açar.
   Future<bool> requestIgnoreBatteryOptimizations() async {
-    if (kIsWeb) return false;
+    if (_isWeb) return false;
     try {
       return (await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations')) ?? false;
     } catch (_) {
       return false;
     }
+  }
+
+  /// Tüm yerel arka plan kalıntılarını (SharedPreferences, zamanlanmış görevler, ön plan servisi
+  /// ve önbelleğe alınmış APK dosyaları) temizler.
+  Future<bool> clearLocalArtifacts() async {
+    if (_isWeb) return true;
+    final res = await _invokeSafe<bool>('clearLocalArtifacts');
+    return res.missingPlugin || (res.value ?? false);
   }
 }
 

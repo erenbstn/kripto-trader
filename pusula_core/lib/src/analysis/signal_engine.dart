@@ -247,9 +247,15 @@ class SignalEngine {
           confidence: confidence,
         );
 
-    // 0. Veri tazeliği: bayat veya çok eski veriyle sinyal üretmek, olmayan bir fırsatı göstermektir.
+    // 0. Veri tazeliği ve yeterliliği: bayat, yetersiz veya çok eski veriyle sinyal üretilmez.
     if (signalSeries.stale) {
       return reject(FunnelStage.data, 'Veri bayat (tüm kaynaklar başarısız, önbellekten okundu); sinyal üretilmedi');
+    }
+    if (signalSeries.closed.length < 30) {
+      return reject(
+        FunnelStage.data,
+        'Yetersiz kapanmış mum verisi (${signalSeries.closed.length}/30); değerlendirme yapılmadı',
+      );
     }
     var dataAgeBars = 0.0;
     if (signalSeries.closed.isNotEmpty) {
@@ -287,7 +293,8 @@ class SignalEngine {
     // 2. Haber vetosu
     final news = newsReport ?? newsAnalyzer.evaluateHeadlines(ins, const []);
     if (news.veto) {
-      return reject(FunnelStage.news, news.vetoReason, detection: detection, news: news);
+      final newsReason = news.vetoReason.trim().isEmpty ? 'Kritik haber vetosu' : news.vetoReason;
+      return reject(FunnelStage.news, newsReason, detection: detection, news: news);
     }
 
     // 3. Balina ve fonlama kontrolü (emir defteri veto etmez, fonlama > %0.20 veto eder)
@@ -298,7 +305,8 @@ class SignalEngine {
       orderbookBidAskRatio: orderbookBidAskRatio,
     );
     if (whale.veto) {
-      return reject(FunnelStage.whale, whale.vetoReason, detection: detection, news: news, whale: whale);
+      final whaleReason = whale.vetoReason.trim().isEmpty ? 'Vadeli fonlama oranı vetosu' : whale.vetoReason;
+      return reject(FunnelStage.whale, whaleReason, detection: detection, news: news, whale: whale);
     }
 
     // 4. Çok zaman dilimli teyit

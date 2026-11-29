@@ -1,7 +1,7 @@
 name: pusula_app
-description: "Pusula ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â Borsa ÃƒÆ’Ã¢â‚¬ÂÃƒâ€šÃ‚Â°stanbul ve Kripto KiÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€¦Ã‚Â¸isel YatÃƒÆ’Ã¢â‚¬ÂÃƒâ€šÃ‚Â±rÃƒÆ’Ã¢â‚¬ÂÃƒâ€šÃ‚Â±m AsistanÃƒÆ’Ã¢â‚¬ÂÃƒâ€šÃ‚Â± (YalnÃƒÆ’Ã¢â‚¬ÂÃƒâ€šÃ‚Â±zca yerel analiz ve bildirim)."
+description: "Pusula — Borsa İstanbul ve Kripto Kişisel Yatırım Asistanı (Yalnızca yerel analiz ve bildirim)."
 publish_to: 'none'
-version: 1.0.0+5
+version: 1.1.1+6
 environment:
   sdk: ^3.13.7
 

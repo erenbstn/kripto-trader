@@ -13,6 +13,23 @@ from .broker_agent import load_portfolio, close_paper_position, recalc_portfolio
 from .market_data import get_live_prices, fetch_klines
 
 
+def _parse_utc_timestamp(ts_str: str):
+    """ISO-8601 (`...Z`) veya legacy (`YYYY-MM-DD HH:MM UTC`) zaman damgasını UTC datetime'a çevirir."""
+    if not ts_str:
+        return None
+    raw = str(ts_str).strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M UTC", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.datetime.strptime(raw, fmt).replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
 def monitor_open_positions(
     config: dict,
     portfolio_path: str = "data/portfolio.json",
@@ -30,10 +47,10 @@ def monitor_open_positions(
     live_prices = live_prices_override if live_prices_override is not None else get_live_prices(syms)
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     closed_events = []
     breakeven_events = []
+    updated_stops = {}
     changed = False
 
     for pos in positions:
@@ -86,8 +103,8 @@ def monitor_open_positions(
             continue
 
         # 3. Süre Sınırı (flat_by / Time Stop) kontrolü
-        flat_by_str = pos.get("flat_by")
-        if flat_by_str and now_iso >= flat_by_str:
+        flat_by_dt = _parse_utc_timestamp(pos.get("flat_by"))
+        if flat_by_dt is not None and now_utc >= flat_by_dt:
             res = close_paper_position(
                 symbol=sym,
                 exit_price=cur_price,
@@ -111,6 +128,7 @@ def monitor_open_positions(
                 was_already_moved = bool(pos.get("breakeven_moved"))
                 pos["stop_loss"] = new_stop
                 pos["breakeven_moved"] = True
+                updated_stops[sym] = new_stop
                 changed = True
                 if not was_already_moved:
                     breakeven_events.append({
@@ -124,12 +142,11 @@ def monitor_open_positions(
     if changed or live_prices:
         pf = load_portfolio(config, path=portfolio_path)
         if changed:
-            # breakeven güncellemesini kaydet
+            # Hem ilk breakeven hem de sonraki trailing stop güncellemelerini kalıcılaştır
             for p in pf["positions"]:
-                for b_ev in breakeven_events:
-                    if p["symbol"] == b_ev["symbol"]:
-                        p["stop_loss"] = b_ev["new_stop"]
-                        p["breakeven_moved"] = True
+                if p["symbol"] in updated_stops:
+                    p["stop_loss"] = updated_stops[p["symbol"]]
+                    p["breakeven_moved"] = True
         recalc_portfolio_stats(pf, live_prices)
         _atomic_write_json(portfolio_path, pf)
 

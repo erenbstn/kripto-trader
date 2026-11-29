@@ -6,6 +6,7 @@ import '../model/candle.dart';
 import '../model/market.dart';
 import '../util/clock.dart';
 import 'multi_timeframe.dart';
+import 'news_veto.dart';
 import 'regime.dart';
 import 'setups.dart';
 import 'signal_engine.dart';
@@ -223,10 +224,28 @@ class MarketScanner {
     List<MarketScanPlan> plans, {
     bool forceRefresh = false,
     void Function(int done, int total)? onProgress,
+    Map<Instrument, NewsReport> newsByInstrument = const {},
+    Map<Instrument, double> fundingRatesPct = const {},
+    Map<Instrument, double?> orderbookRatios = const {},
   }) async {
     final startedAt = _clock().toUtc();
     final memo = <String, CandleSeries?>{};
+    final newsMemo = <Instrument, NewsReport?>{...newsByInstrument};
     final failures = <Instrument, String>{};
+
+    Future<NewsReport?> resolveNews(Instrument ins) async {
+      if (newsMemo.containsKey(ins)) return newsMemo[ins];
+      if (engine.newsAnalyzer.http == null) return null;
+      NewsReport? rep;
+      try {
+        rep = await engine.newsAnalyzer.fetchAndEvaluate(ins);
+      } catch (_) {
+        // Haber sağlayıcısındaki beklenmedik hata taramayı durdurmaz; nötr düşüş yapılır.
+        rep = null;
+      }
+      newsMemo[ins] = rep;
+      return rep;
+    }
 
     Future<CandleSeries?> fetch(Instrument ins, BarInterval iv, int limit) async {
       final key = seriesKey(ins, iv);
@@ -268,10 +287,14 @@ class MarketScanner {
       regimes[plan.market] = marketRegime;
 
       final active = await journal.activeSignals(market: plan.market);
+      final activeKeys = <(String, bool)>{
+        for (final a in active) (a.instrument.id, a.isWeeklyProposal),
+      };
       final recentlyClosed = await journal.allSignals(
         market: plan.market,
         since: startedAt.subtract(const Duration(days: 10)),
       );
+      final cooldownByKey = _buildCooldownMap(recentlyClosed);
       final pending = <({SignalRecord record, ScanIntervalPlan ip})>[];
 
       // 3. Varlık × dilim hunisi
@@ -280,7 +303,7 @@ class MarketScanner {
           done++;
           onProgress?.call(done, total);
 
-          if (active.any((a) => a.instrument == ins && a.isWeeklyProposal == ip.weekly)) {
+          if (activeKeys.contains((ins.id, ip.weekly))) {
             candidates.add(ScanCandidate(
               instrument: ins,
               interval: ip.interval,
@@ -292,7 +315,7 @@ class MarketScanner {
             continue;
           }
 
-          final cooldownUntil = _cooldownUntil(recentlyClosed, ins, ip.interval);
+          final cooldownUntil = cooldownByKey[(ins.id, ip.interval)];
           if (cooldownUntil != null && startedAt.isBefore(cooldownUntil)) {
             candidates.add(ScanCandidate(
               instrument: ins,
@@ -326,10 +349,14 @@ class MarketScanner {
               ? regimeDetector.detect(ins, higher.closed)
               : marketRegime;
 
+          final newsReport = await resolveNews(ins);
           final eval = engine.evaluate(
             signalSeries: series,
             higherClosedBars: higher?.closed ?? const [],
             regime: regime,
+            newsReport: newsReport,
+            fundingRatePct: fundingRatesPct[ins] ?? 0.01,
+            orderbookBidAskRatio: orderbookRatios[ins],
             previousDayClose: _previousDayClose(plan.market, ip.interval, series, higher),
             isWeeklyProposal: ip.weekly,
           );
@@ -365,14 +392,30 @@ class MarketScanner {
         }
       }
 
-      // 4. Eşzamanlı sinyal sınırı: en yüksek güvenli adaylar öncelikli
+      // 4. Eşzamanlı sinyal sınırı: en yüksek güvenli adaylar öncelikli; aynı turda mükerrer kayıt engellenir
       pending.sort((a, b) {
         final c = b.record.confidence.total.compareTo(a.record.confidence.total);
         return c != 0 ? c : b.record.rewardRisk.compareTo(a.record.rewardRisk);
       });
       var slots = plan.maxOpenSignals - active.length;
+      final seenBatchKeys = <(String, bool)>{};
+      final seenBatchIds = <String>{};
       for (final p in pending) {
         final rec = p.record;
+        final batchKey = (rec.instrument.id, p.ip.weekly);
+        if (!seenBatchKeys.add(batchKey) || !seenBatchIds.add(rec.id)) {
+          candidates.add(ScanCandidate(
+            instrument: rec.instrument,
+            interval: rec.interval,
+            weekly: p.ip.weekly,
+            approved: false,
+            stage: FunnelStage.duplicate,
+            reason: 'Aynı tarama turunda mükerrer sinyal elendi',
+            setups: rec.allSetups,
+            confidenceTotal: rec.confidence.total,
+          ));
+          continue;
+        }
         if (slots > 0) {
           await journal.save(rec);
           newSignals.add(rec);
@@ -420,17 +463,20 @@ class MarketScanner {
     );
   }
 
-  DateTime? _cooldownUntil(List<SignalRecord> recent, Instrument ins, BarInterval iv) {
-    DateTime? latest;
+  Map<(String, BarInterval), DateTime> _buildCooldownMap(List<SignalRecord> recent) {
+    final map = <(String, BarInterval), DateTime>{};
     for (final s in recent) {
-      if (s.instrument != ins || s.interval != iv) continue;
       if (s.status != SignalStatus.stop || s.breakevenStop) continue;
       final closedAt = s.closedAt;
       if (closedAt == null) continue;
-      final until = closedAt.add(Duration(milliseconds: iv.ms * cooldownBars));
-      if (latest == null || until.isAfter(latest)) latest = until;
+      final until = closedAt.add(Duration(milliseconds: s.interval.ms * cooldownBars));
+      final key = (s.instrument.id, s.interval);
+      final existing = map[key];
+      if (existing == null || until.isAfter(existing)) {
+        map[key] = until;
+      }
     }
-    return latest;
+    return map;
   }
 
   /// BIST tavan/taban denetimi için referans kapanış.

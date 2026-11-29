@@ -189,16 +189,25 @@ class PortfolioWeightAllocator {
     RiskAppetite appetite = RiskAppetite.balanced,
     double totalBudget = 100000.0,
   }) {
+    final safeBudget = (totalBudget.isFinite && totalBudget > 0) ? totalBudget : 0.0;
     final qualified = [
       for (final c in candidates)
-        if (c.confidence.total >= minConfidenceThreshold && c.entryPrice > c.initialStop) c,
+        if (c.confidence.total >= minConfidenceThreshold &&
+            c.entryPrice.isFinite &&
+            c.initialStop.isFinite &&
+            c.entryPrice > 0 &&
+            c.initialStop > 0 &&
+            c.entryPrice > c.initialStop)
+          c,
     ];
 
     // Güven skoruna, ardından R:R oranına göre sırala; aynı varlıktan yalnızca en güçlü olanı tut
     qualified.sort((a, b) {
       final cmp = b.confidence.total.compareTo(a.confidence.total);
       if (cmp != 0) return cmp;
-      return b.rewardRisk.compareTo(a.rewardRisk);
+      final ra = a.rewardRisk.isFinite ? a.rewardRisk : 0.0;
+      final rb = b.rewardRisk.isFinite ? b.rewardRisk : 0.0;
+      return rb.compareTo(ra);
     });
 
     final unique = <SignalRecord>[];
@@ -213,7 +222,7 @@ class PortfolioWeightAllocator {
     if (unique.isEmpty) {
       return PortfolioAllocationResult(
         appetite: appetite,
-        totalBudget: totalBudget,
+        totalBudget: safeBudget,
         recommendations: const [],
         bistRecommendations: const [],
         cryptoRecommendations: const [],
@@ -221,7 +230,7 @@ class PortfolioWeightAllocator {
         bistTotalWeightPct: 0.0,
         cryptoTotalWeightPct: 0.0,
         cashWeightPct: 100.0,
-        cashAmount: totalBudget,
+        cashAmount: safeBudget,
         totalOpenRiskPct: 0.0,
         scalingNotes: const [],
         summaryMessage: 'Bu hafta net fırsat yok, nakitte kal (%100 nakit).',
@@ -293,7 +302,69 @@ class PortfolioWeightAllocator {
       notes.add('En az %${appetite.minCashPct.toStringAsFixed(0)} nakit tamponu için ağırlıklar orantılı küçültüldü.');
     }
 
-    // Yuvarlama ve son toplam kontrolü
+    // Yuvarlama ve son sınır kontrolleri (kripto üst sınırı, toplam risk, toplam yatırım)
+    final roundedWeights = [
+      for (final w in weights) double.parse(w.toStringAsFixed(2)),
+    ];
+    final roundedStopPcts = [
+      for (final s in stopPcts) double.parse(s.toStringAsFixed(2)),
+    ];
+
+    void trimLargestWhere(bool Function(int idx) predicate, double excess) {
+      if (excess <= 0) return;
+      var rem = double.parse(excess.toStringAsFixed(2));
+      while (rem > 0) {
+        var maxIdx = -1;
+        for (var i = 0; i < roundedWeights.length; i++) {
+          if (!predicate(i) || roundedWeights[i] <= 0) continue;
+          if (maxIdx < 0 || roundedWeights[i] > roundedWeights[maxIdx]) maxIdx = i;
+        }
+        if (maxIdx < 0) break;
+        final cut = math.min(rem, roundedWeights[maxIdx]);
+        roundedWeights[maxIdx] = double.parse((roundedWeights[maxIdx] - cut).toStringAsFixed(2));
+        rem = double.parse((rem - cut).toStringAsFixed(2));
+      }
+    }
+
+    var roundedCrypto = 0.0;
+    for (var i = 0; i < unique.length; i++) {
+      if (unique[i].instrument.market == Market.crypto) {
+        roundedCrypto += roundedWeights[i];
+      }
+    }
+    if (roundedCrypto > appetite.maxCryptoTotalPct) {
+      trimLargestWhere(
+        (i) => unique[i].instrument.market == Market.crypto,
+        roundedCrypto - appetite.maxCryptoTotalPct,
+      );
+    }
+
+    final roundedSum = roundedWeights.fold<double>(0.0, (a, b) => a + b);
+    if (roundedSum > appetite.maxInvestedPct) {
+      trimLargestWhere((_) => true, roundedSum - appetite.maxInvestedPct);
+    }
+
+    var roundedRisk = 0.0;
+    for (var i = 0; i < unique.length; i++) {
+      roundedRisk += double.parse((roundedWeights[i] * roundedStopPcts[i] / 100.0).toStringAsFixed(2));
+    }
+    while (roundedRisk > appetite.maxTotalRiskPct + 1e-9) {
+      var bestIdx = -1;
+      for (var i = 0; i < roundedWeights.length; i++) {
+        if (roundedWeights[i] <= 0) continue;
+        if (bestIdx < 0 ||
+            roundedWeights[i] * roundedStopPcts[i] > roundedWeights[bestIdx] * roundedStopPcts[bestIdx]) {
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      roundedWeights[bestIdx] = double.parse(math.max(0.0, roundedWeights[bestIdx] - 0.01).toStringAsFixed(2));
+      roundedRisk = 0.0;
+      for (var i = 0; i < unique.length; i++) {
+        roundedRisk += double.parse((roundedWeights[i] * roundedStopPcts[i] / 100.0).toStringAsFixed(2));
+      }
+    }
+
     final recs = <WeeklyRecommendation>[];
     var finalInvested = 0.0;
     var finalBist = 0.0;
@@ -301,10 +372,10 @@ class PortfolioWeightAllocator {
     var finalRisk = 0.0;
 
     for (var i = 0; i < unique.length; i++) {
-      final w = double.parse(weights[i].toStringAsFixed(2));
+      final w = roundedWeights[i];
       final stopPct = double.parse(stopPcts[i].toStringAsFixed(2));
       final riskContrib = double.parse((w * stopPct / 100.0).toStringAsFixed(2));
-      final amount = double.parse((totalBudget * w / 100.0).toStringAsFixed(2));
+      final amount = double.parse((safeBudget * w / 100.0).toStringAsFixed(2));
       final sig = unique[i].copyWith(allocatedWeightPct: w, isWeeklyProposal: true);
       final lots = sig.instrument.market == Market.bist ? BistRules.lotsFor(amount, sig.entryPrice) : null;
 
@@ -334,7 +405,7 @@ class PortfolioWeightAllocator {
     finalCrypto = double.parse(finalCrypto.toStringAsFixed(2));
     finalRisk = double.parse(finalRisk.toStringAsFixed(2));
     final cashPct = double.parse(math.max(0.0, 100.0 - finalInvested).toStringAsFixed(2));
-    final cashAmt = double.parse((totalBudget * cashPct / 100.0).toStringAsFixed(2));
+    final cashAmt = double.parse((safeBudget * cashPct / 100.0).toStringAsFixed(2));
 
     final bistRecs = [for (final r in recs) if (r.instrument.market == Market.bist) r];
     final cryptoRecs = [for (final r in recs) if (r.instrument.market == Market.crypto) r];
@@ -345,7 +416,7 @@ class PortfolioWeightAllocator {
 
     return PortfolioAllocationResult(
       appetite: appetite,
-      totalBudget: totalBudget,
+      totalBudget: safeBudget,
       recommendations: recs,
       bistRecommendations: bistRecs,
       cryptoRecommendations: cryptoRecs,

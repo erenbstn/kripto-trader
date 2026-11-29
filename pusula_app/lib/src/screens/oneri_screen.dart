@@ -21,38 +21,14 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
   Market? _marketFilter;
   InvestmentHorizon? _horizonFilter;
 
-  Future<void> _openBudgetDialog(BuildContext context, PusulaController controller, double currentBudget) async {
-    final ctrl = TextEditingController(text: currentBudget.round().toString());
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Portföy Bütçesi (₺)'),
-        content: TextField(
-          key: const Key('input_oneri_budget_try'),
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            prefixText: '₺ ',
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
+  Future<void> _openBudgetDialog(BuildContext context, PusulaController controller, double currentBudget) =>
+      showDialog<void>(
+        context: context,
+        builder: (_) => _OneriBudgetDialog(
+          initialBudget: currentBudget,
+          onApply: controller.updateBudget,
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Vazgeç')),
-          FilledButton(
-            key: const Key('btn_oneri_budget_apply'),
-            onPressed: () {
-              final parsed = parseTryInput(ctrl.text);
-              if (parsed != null) controller.updateBudget(parsed);
-              Navigator.of(ctx).pop();
-            },
-            child: const Text('Uygula'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-  }
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -84,7 +60,6 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
   }
 
   List<Widget> _recommendations(BuildContext context, PusulaAppState state, PusulaController controller) {
-    final p = PusulaPalette.of(context);
     final alloc = state.currentReport.newAllocation;
     final query = ref.watch(searchQueryProvider).trim().toLowerCase();
     bool matches(Instrument ins) =>
@@ -93,8 +68,9 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
         ins.short.toLowerCase().contains(query) ||
         ins.name.toLowerCase().contains(query);
 
+    final shortTermSignals = state.effectiveShortTermSignals;
     final dailySignals = [
-      for (final s in state.effectiveShortTermSignals)
+      for (final s in shortTermSignals)
         if (classifyHorizon(s) == InvestmentHorizon.daily &&
             (_marketFilter == null || s.instrument.market == _marketFilter) &&
             matches(s.instrument))
@@ -103,51 +79,37 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
     final breakdown = HorizonBudgetBreakdown.compute(
       totalBudget: state.settings.budgetAmount,
       allocation: alloc,
-      activeDailySignals: state.effectiveShortTermSignals,
+      activeDailySignals: shortTermSignals,
     );
 
     final recs = <WeeklyRecommendation>[
-      for (final r in [
-        if (_marketFilter == null || _marketFilter == Market.bist) ...alloc.bistRecommendations,
-        if (_marketFilter == null || _marketFilter == Market.crypto) ...alloc.cryptoRecommendations,
-      ])
-        if (matches(r.instrument) &&
-            (_horizonFilter == null || classifyHorizon(r.signal) == _horizonFilter))
-          r,
+      if (_marketFilter == null || _marketFilter == Market.bist)
+        for (final r in alloc.bistRecommendations)
+          if (matches(r.instrument) &&
+              (_horizonFilter == null || classifyHorizon(r.signal) == _horizonFilter))
+            r,
+      if (_marketFilter == null || _marketFilter == Market.crypto)
+        for (final r in alloc.cryptoRecommendations)
+          if (matches(r.instrument) &&
+              (_horizonFilter == null || classifyHorizon(r.signal) == _horizonFilter))
+            r,
     ];
     final showDaily = _horizonFilter == null || _horizonFilter == InvestmentHorizon.daily;
     final scan = state.lastScan;
     final weeklyMisses = scan == null ? const <ScanCandidate>[] : [for (final c in scan.nearMisses) if (c.weekly) c];
 
-    Widget horizonChip(Key key, String label, InvestmentHorizon? target) {
-      final selected = _horizonFilter == target;
-      return InkWell(
-        key: key,
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => setState(() => _horizonFilter = target),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected ? p.accentSoft : p.card,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: selected ? p.accent : p.border.withValues(alpha: 0.7)),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: selected ? p.accent : p.text,
-            ),
-          ),
-        ),
-      );
-    }
+    final hasActiveFilters = _horizonFilter != null || _marketFilter != null;
+    final hasAnyUnfiltered = alloc.recommendations.isNotEmpty || breakdown.dailySignalsCount > 0;
+    final priceLookup = (recs.isEmpty && (!showDaily || dailySignals.isEmpty))
+        ? const <Instrument, double>{}
+        : state.buildPriceLookup();
 
     return [
-      const SectionTitle(
+      SectionTitle(
         '2. Bu Haftanın Yeni Önerileri',
-        subtitle: 'Sadece Spot · Vade planı, alım ₺ ve adet',
+        subtitle: query.isNotEmpty
+            ? 'Arama: "$query" · Sadece Spot'
+            : 'Sadece Spot · Vade planı, alım ₺ ve adet',
       ),
       HorizonBudgetSummaryCard(
         breakdown: breakdown,
@@ -161,40 +123,83 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            horizonChip(const Key('filter_horizon_all'), 'Tüm Vadeler', null),
+            FilterPillChip(
+              key: const Key('filter_horizon_all'),
+              label: 'Tüm Vadeler',
+              selected: _horizonFilter == null,
+              onTap: () => setState(() => _horizonFilter = null),
+            ),
             const SizedBox(width: 8),
-            horizonChip(const Key('filter_horizon_daily'), 'Günlük', InvestmentHorizon.daily),
+            FilterPillChip(
+              key: const Key('filter_horizon_daily'),
+              label: 'Günlük',
+              selected: _horizonFilter == InvestmentHorizon.daily,
+              onTap: () => setState(() => _horizonFilter = InvestmentHorizon.daily),
+            ),
             const SizedBox(width: 8),
-            horizonChip(const Key('filter_horizon_weekly'), 'Haftalık', InvestmentHorizon.weekly),
+            FilterPillChip(
+              key: const Key('filter_horizon_weekly'),
+              label: 'Haftalık',
+              selected: _horizonFilter == InvestmentHorizon.weekly,
+              onTap: () => setState(() => _horizonFilter = InvestmentHorizon.weekly),
+            ),
             const SizedBox(width: 8),
-            horizonChip(const Key('filter_horizon_multiweek'), 'Birkaç Haftalık', InvestmentHorizon.multiWeek),
+            FilterPillChip(
+              key: const Key('filter_horizon_multiweek'),
+              label: 'Birkaç Haftalık',
+              selected: _horizonFilter == InvestmentHorizon.multiWeek,
+              onTap: () => setState(() => _horizonFilter = InvestmentHorizon.multiWeek),
+            ),
             const SizedBox(width: 8),
-            horizonChip(const Key('filter_horizon_monthly'), 'Aylık / Uzun Vade', InvestmentHorizon.monthlyLong),
+            FilterPillChip(
+              key: const Key('filter_horizon_monthly'),
+              label: 'Aylık / Uzun Vade',
+              selected: _horizonFilter == InvestmentHorizon.monthlyLong,
+              onTap: () => setState(() => _horizonFilter = InvestmentHorizon.monthlyLong),
+            ),
           ],
         ),
       ),
       const Gap(10),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: SegmentedButton<Market?>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment<Market?>(value: null, label: Text('Tümü')),
-            ButtonSegment<Market?>(value: Market.bist, label: Text('BIST (₺)')),
-            ButtonSegment<Market?>(value: Market.crypto, label: Text('Kripto (\$)')),
-          ],
-          selected: {_marketFilter},
-          onSelectionChanged: (sel) => setState(() => _marketFilter = sel.first),
-        ),
+        Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<Market?>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<Market?>(value: null, label: Text('Tümü')),
+                ButtonSegment<Market?>(value: Market.bist, label: Text('BIST (₺)')),
+                ButtonSegment<Market?>(value: Market.crypto, label: Text('Kripto (\$)')),
+              ],
+              selected: {_marketFilter},
+              onSelectionChanged: (sel) => setState(() => _marketFilter = sel.first),
+            ),
+          ),
+          if (hasActiveFilters)
+            ActionChip(
+              key: const Key('btn_oneri_reset_filters'),
+              avatar: const Icon(Icons.restart_alt, size: 16),
+              label: const Text('Filtreleri Sıfırla'),
+              onPressed: () => setState(() {
+                _horizonFilter = null;
+                _marketFilter = null;
+              }),
+            ),
+        ],
       ),
       const Gap(12),
       if (recs.isEmpty && (!showDaily || dailySignals.isEmpty))
-        EmptyNote(
-          icon: Icons.savings_outlined,
-          title: 'Bu vade için net fırsat yok · Nakit',
-          body: scan == null && !state.isDemo
-              ? 'Tarama bekleniyor.'
-              : 'Eşik üstü spot kurulumu çıkmadı.',
+        _buildEmptyRecommendations(
+          state: state,
+          controller: controller,
+          query: query,
+          hasActiveFilters: hasActiveFilters,
+          hasAnyUnfiltered: hasAnyUnfiltered,
+          scan: scan,
         )
       else ...[
         if (recs.isNotEmpty)
@@ -213,7 +218,7 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
                         recommendation: rec,
                         budgetAmount: state.settings.budgetAmount,
                         usdTryRate: state.settings.usdTryRate,
-                        currentPrice: state.priceOf(rec.instrument),
+                        currentPrice: priceLookup[rec.instrument],
                       ),
                     ),
                 ],
@@ -228,7 +233,7 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
           for (final sig in dailySignals) ...[
             SignalCard(
               signal: sig,
-              currentPrice: state.priceOf(sig.instrument),
+              currentPrice: priceLookup[sig.instrument],
               allocatedTry: breakdown.dailyPerSignalTry,
               usdTryRate: state.settings.usdTryRate,
             ),
@@ -250,6 +255,102 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
         ),
       ],
     ];
+  }
+
+  Widget _buildEmptyRecommendations({
+    required PusulaAppState state,
+    required PusulaController controller,
+    required String query,
+    required bool hasActiveFilters,
+    required bool hasAnyUnfiltered,
+    required ScanOutcome? scan,
+  }) {
+    if (query.isNotEmpty) {
+      return EmptyNote(
+        icon: Icons.search_off_rounded,
+        title: '"$query" için eşleşen öneri yok',
+        body: hasAnyUnfiltered
+            ? 'Arama sorgusunu veya aktif filtreleri temizleyerek mevcut önerileri görebilirsiniz.'
+            : 'Bu aramayla eşleşen spot kurulumu bulunamadı.',
+        action: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const Key('btn_oneri_clear_search'),
+              onPressed: () => ref.read(searchQueryProvider.notifier).state = '',
+              icon: const Icon(Icons.clear, size: 16),
+              label: const Text('Aramayı Temizle'),
+            ),
+            if (hasActiveFilters)
+              FilledButton.tonalIcon(
+                key: const Key('btn_oneri_empty_reset_filters'),
+                onPressed: () => setState(() {
+                  _horizonFilter = null;
+                  _marketFilter = null;
+                }),
+                icon: const Icon(Icons.restart_alt, size: 16),
+                label: const Text('Filtreleri Sıfırla'),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (hasActiveFilters) {
+      return EmptyNote(
+        icon: Icons.filter_alt_off_outlined,
+        title: 'Seçili filtrede öneri yok',
+        body: hasAnyUnfiltered
+            ? 'Diğer vade veya piyasa seçeneklerinde aktif spot önerileri bulunuyor.'
+            : 'Seçili vade ve piyasada eşik üstü spot kurulumu çıkmadı.',
+        action: FilledButton.tonalIcon(
+          key: const Key('btn_oneri_empty_reset_filters'),
+          onPressed: () => setState(() {
+            _horizonFilter = null;
+            _marketFilter = null;
+          }),
+          icon: const Icon(Icons.restart_alt, size: 16),
+          label: const Text('Filtreleri Sıfırla'),
+        ),
+      );
+    }
+
+    if (scan != null && scan.noData) {
+      return EmptyNote(
+        icon: Icons.cloud_off_outlined,
+        title: 'Piyasa verisi alınamadı',
+        body: 'Veri kaynaklarına erişilemediği için fırsat değerlendirmesi yapılamadı.',
+        action: FilledButton.tonalIcon(
+          onPressed: state.isLoading ? null : () => controller.refreshLiveMarketData(forceRefresh: true),
+          icon: const Icon(Icons.refresh, size: 16),
+          label: Text(state.isLoading ? 'Taranıyor…' : 'Tekrar Tara'),
+        ),
+      );
+    }
+
+    if (scan == null && !state.isDemo) {
+      return EmptyNote(
+        icon: Icons.travel_explore,
+        title: state.isLoading ? 'Piyasa taranıyor…' : 'Tarama bekleniyor',
+        body: state.isLoading
+            ? 'Kapanmış mumlarla spot kurulumlar taranıyor…'
+            : 'İlk piyasa taraması tamamlandığında onaylanan spot önerileri burada listelenir.',
+        action: state.isLoading
+            ? null
+            : FilledButton.tonalIcon(
+                onPressed: () => controller.refreshLiveMarketData(forceRefresh: true),
+                icon: const Icon(Icons.radar, size: 16),
+                label: const Text('Şimdi Tara'),
+              ),
+      );
+    }
+
+    return const EmptyNote(
+      icon: Icons.savings_outlined,
+      title: 'Fırsat yoksa nakitte kal',
+      body: 'Eşik üstü spot kurulumu çıkmadı. Sermayeyi korumak için portföy nakitte tutuluyor.',
+    );
   }
 
   List<Widget> _archive(BuildContext context, PusulaAppState state) {
@@ -280,7 +381,14 @@ class _OneriScreenState extends ConsumerState<OneriScreen> {
                   'nakit ${Fmt.pct(rep.newAllocation.cashWeightPct, decimals: 0)}',
                 ),
                 trailing: rep.lastWeekReview.hasData
-                    ? SignedMetricChip(value: rep.lastWeekReview.weightedPortfolioReturnPct, suffix: '', prefix: '%')
+                    ? ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 165),
+                        child: SignedMetricChip(
+                          value: rep.lastWeekReview.weightedPortfolioReturnPct,
+                          suffix: '',
+                          prefix: '%',
+                        ),
+                      )
                     : Text('sonuç yok', style: TextStyle(fontSize: 11.5, color: p.textDim)),
               ),
             ],
@@ -306,12 +414,14 @@ class _TabSwitch extends StatelessWidget {
           child: Semantics(
             button: true,
             selected: selected,
+            label: label,
+            excludeSemantics: true,
             child: InkWell(
               key: key,
               borderRadius: BorderRadius.circular(10),
               onTap: onTap,
               child: Container(
-                height: 42,
+                constraints: const BoxConstraints(minHeight: 48),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: selected ? p.card : Colors.transparent,
@@ -323,12 +433,15 @@ class _TabSwitch extends StatelessWidget {
                   children: [
                     Icon(icon, size: 16, color: selected ? p.accent : p.textDim),
                     const SizedBox(width: 6),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                        color: selected ? p.accent : p.textDim,
+                    Flexible(
+                      child: Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                          color: selected ? p.accent : p.textDim,
+                        ),
                       ),
                     ),
                   ],
@@ -360,6 +473,7 @@ class _LastWeekCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14.0).clamp(1.0, 2.5);
     return Card(
       key: const Key('last_week_review_card'),
       child: Padding(
@@ -406,24 +520,55 @@ class _LastWeekCard extends StatelessWidget {
               for (final o in review.outcomes)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 5),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 64,
-                        child: Text(o.instrument.short, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
-                      ),
-                      Expanded(
-                        child: Text(
-                          o.note,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: p.textDim),
+                  child: textScale >= 1.4
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    o.instrument.short,
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: SignedMetricChip(value: o.realizedPct, suffix: '', prefix: '%', decimals: 2),
+                                ),
+                              ],
+                            ),
+                            if (o.note.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                o.note,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: p.textDim),
+                              ),
+                            ],
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            SizedBox(
+                              width: 64 * textScale,
+                              child: Text(o.instrument.short, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                            ),
+                            Expanded(
+                              child: Text(
+                                o.note,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: p.textDim),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: SignedMetricChip(value: o.realizedPct, suffix: '', prefix: '%', decimals: 2),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      SignedMetricChip(value: o.realizedPct, suffix: '', prefix: '%', decimals: 2),
-                    ],
-                  ),
                 ),
               if (review.lessonsLearned.isNotEmpty) ...[
                 const Gap(8),
@@ -451,6 +596,7 @@ class _PerformanceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14.0).clamp(1.0, 2.5);
     final curve = state.performanceCurve;
     return Card(
       child: Padding(
@@ -477,7 +623,10 @@ class _PerformanceCard extends StatelessWidget {
                       big: true,
                     ),
                   ),
-                  SignedMetricChip(value: curve.last.cumulativeReturnPct, suffix: ' toplam', prefix: '%', decimals: 2),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: SignedMetricChip(value: curve.last.cumulativeReturnPct, suffix: ' toplam', prefix: '%', decimals: 2),
+                  ),
                 ],
               ),
               const Gap(10),
@@ -486,21 +635,65 @@ class _PerformanceCard extends StatelessWidget {
               for (final pt in curve.reversed.take(8))
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text(Fmt.dateTrt(pt.date), style: const TextStyle(fontSize: 12.5))),
-                      SignedMetricChip(value: pt.weeklyReturnPct, suffix: ' haftalık', prefix: '%', decimals: 2),
-                      const SizedBox(width: 10),
-                      SizedBox(
-                        width: 64,
-                        child: Text(
-                          Fmt.number(pt.cumulativeIndex),
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  child: textScale >= 1.4
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  Fmt.dateTrt(pt.date),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontFeatures: GunduzTheme.tabularFigures,
+                                  ),
+                                ),
+                                Text(
+                                  Fmt.number(pt.cumulativeIndex),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: GunduzTheme.tabularFigures,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            SignedMetricChip(value: pt.weeklyReturnPct, suffix: ' hf', prefix: '%', decimals: 2),
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            Text(
+                              Fmt.dateTrt(pt.date),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontFeatures: GunduzTheme.tabularFigures,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: SignedMetricChip(value: pt.weeklyReturnPct, suffix: ' hf', prefix: '%', decimals: 2),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 58 * textScale,
+                              child: Text(
+                                Fmt.number(pt.cumulativeIndex),
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: GunduzTheme.tabularFigures,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
                 ),
             ],
           ],
@@ -525,15 +718,15 @@ class _CandidateRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               MarketTag(c.instrument.market),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${c.instrument.short} · ${c.interval.code}',
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
-                ),
+              Text(
+                '${c.instrument.short} · ${c.interval.code}',
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
               ),
               Tag(c.stageLabel, color: p.neutral),
             ],
@@ -569,4 +762,75 @@ class RejectedCandidatesCard extends StatelessWidget {
           ],
         ),
       );
+}
+
+class _OneriBudgetDialog extends StatefulWidget {
+  const _OneriBudgetDialog({required this.initialBudget, required this.onApply});
+
+  final double initialBudget;
+  final ValueChanged<double> onApply;
+
+  @override
+  State<_OneriBudgetDialog> createState() => _OneriBudgetDialogState();
+}
+
+class _OneriBudgetDialogState extends State<_OneriBudgetDialog> {
+  late final TextEditingController _ctrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialBudget.round().toString());
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = parseTryInput(_ctrl.text);
+    if (parsed == null || parsed < 1000) {
+      setState(() => _errorText = 'En az ₺1.000 geçerli bir tutar girin');
+      return;
+    }
+    widget.onApply(parsed);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Portföy Bütçesi (₺)'),
+      content: TextField(
+        key: const Key('input_oneri_budget_try'),
+        controller: _ctrl,
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.done,
+        onChanged: (_) {
+          if (_errorText != null) {
+            setState(() => _errorText = null);
+          }
+        },
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          prefixText: '₺ ',
+          hintText: 'Örn. 200000',
+          helperText: 'En az ₺1.000 · Sadece Spot',
+          errorText: _errorText,
+          isDense: true,
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Vazgeç')),
+        FilledButton(
+          key: const Key('btn_oneri_budget_apply'),
+          onPressed: _submit,
+          child: const Text('Uygula'),
+        ),
+      ],
+    );
+  }
 }

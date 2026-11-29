@@ -31,6 +31,7 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14.0).clamp(1.0, 2.5);
     final rec = widget.recommendation;
     final sig = rec.signal;
     final market = rec.instrument.market;
@@ -60,18 +61,22 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
                         children: [
                           Wrap(
                             spacing: 6,
-                            runSpacing: 4,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               MarketTag(market),
                               Tag(plan.horizon.label, color: p.profit),
-                              Tag('SPOT', color: p.accent),
+                              Tag('SPOT', color: p.textDim, outlined: true),
                               Tag(sig.regime.label, color: p.neutral),
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Text(
-                            rec.instrument.symbol,
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                          Semantics(
+                            header: true,
+                            child: Text(
+                              rec.instrument.symbol,
+                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                            ),
                           ),
                           if (rec.instrument.name.isNotEmpty)
                             Text(rec.instrument.name, style: TextStyle(fontSize: 12.5, color: p.textDim)),
@@ -83,6 +88,7 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     ConfidenceRing(score: rec.confidence.total, size: 58),
                   ],
                 ),
@@ -93,30 +99,59 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: StatTile(
+                      if (textScale >= 1.4)
+                        Wrap(
+                          spacing: 16,
+                          runSpacing: 10,
+                          children: [
+                            StatTile(
                               label: 'Alım (₺)',
                               value: Fmt.currencyTry(amount),
                               valueColor: p.profit,
                               hint: Fmt.pct(rec.weightPct),
                               big: true,
                             ),
-                          ),
-                          Expanded(
-                            child: StatTile(
+                            StatTile(
                               label: 'Alınacak',
                               value: plan.qtyBuyLabel(),
                               hint: '@ ${Fmt.priceWithCurrency(sig.entryPrice, market)}',
                             ),
-                          ),
-                          StatTile(
-                            label: 'Risk',
-                            value: Fmt.pct(rec.riskContributionPct, decimals: 2),
-                          ),
-                        ],
-                      ),
+                            StatTile(
+                              label: 'Risk',
+                              value: Fmt.pct(rec.riskContributionPct, decimals: 2),
+                            ),
+                          ],
+                        )
+                      else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 5,
+                              child: StatTile(
+                                label: 'Alım (₺)',
+                                value: Fmt.currencyTry(amount),
+                                valueColor: p.profit,
+                                hint: Fmt.pct(rec.weightPct),
+                                big: true,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 5,
+                              child: StatTile(
+                                label: 'Alınacak',
+                                value: plan.qtyBuyLabel(),
+                                hint: '@ ${Fmt.priceWithCurrency(sig.entryPrice, market)}',
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            StatTile(
+                              label: 'Risk',
+                              value: Fmt.pct(rec.riskContributionPct, decimals: 2),
+                            ),
+                          ],
+                        ),
                       const Divider(height: 14),
                       Wrap(
                         spacing: 12,
@@ -124,15 +159,30 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
                         children: [
                           Text(
                             'Hedef 1: ${plan.qtyT1Label()} sat @ ${Fmt.priceWithCurrency(sig.target1, market)}',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.profit),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.profit,
+                              fontFeatures: GunduzTheme.tabularFigures,
+                            ),
                           ),
                           Text(
                             'Hedef 2: ${plan.qtyT2Label()} sat @ ${Fmt.priceWithCurrency(sig.target2, market)}',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.profit),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.profit,
+                              fontFeatures: GunduzTheme.tabularFigures,
+                            ),
                           ),
                           Text(
                             'Stop: ${plan.qtyStopLabel()} sat @ ${Fmt.priceWithCurrency(sig.initialStop, market)}',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.loss),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.loss,
+                              fontFeatures: GunduzTheme.tabularFigures,
+                            ),
                           ),
                         ],
                       ),
@@ -159,7 +209,9 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
                     ),
                     StatTile(
                       label: 'Stop',
-                      value: '-${Fmt.pct(rec.stopDistancePct)}',
+                      value: rec.stopDistancePct.isFinite
+                          ? Fmt.pct(-rec.stopDistancePct.abs(), signed: true)
+                          : '—',
                       valueColor: p.loss,
                     ),
                     StatTile(label: 'Ö/R', value: '${Fmt.number(sig.rewardRisk, decimals: 1)}R'),
@@ -193,20 +245,29 @@ class _RecommendationDetailCardState extends State<RecommendationDetailCard> {
               ],
             ),
           ),
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Güven & riskler',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.accent),
-                    ),
+          Semantics(
+            button: true,
+            expanded: _expanded,
+            label: 'Güven skoru ve riskler, ${_expanded ? 'açık' : 'kapalı'}',
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Güven & riskler',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.accent),
+                        ),
+                      ),
+                      Icon(_expanded ? Icons.expand_less : Icons.expand_more, size: 20, color: p.accent),
+                    ],
                   ),
-                  Icon(_expanded ? Icons.expand_less : Icons.expand_more, size: 20, color: p.accent),
-                ],
+                ),
               ),
             ),
           ),

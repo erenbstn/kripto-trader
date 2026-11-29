@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -8,9 +9,22 @@ plugins {
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseKeystore = keystorePropertiesFile.exists()
-if (hasReleaseKeystore) {
+val hasReleaseKeystore = if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+    val storeFilePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+    val storePassword = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+    val keyAlias = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+    val keyPassword = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+    if (storeFilePath.isEmpty() || storePassword.isEmpty() || keyAlias.isEmpty() || keyPassword.isEmpty()) {
+        throw GradleException("key.properties eksik alan içeriyor (storeFile, storePassword, keyAlias, keyPassword zorunludur).")
+    }
+    val resolvedStoreFile = rootProject.file(storeFilePath)
+    if (!resolvedStoreFile.isFile) {
+        throw GradleException("key.properties içinde belirtilen keystore dosyası bulunamadı: $storeFilePath")
+    }
+    true
+} else {
+    false
 }
 
 android {
@@ -48,8 +62,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

@@ -299,6 +299,402 @@ class TestLocalNotifierAndNoSecrets(unittest.TestCase):
         self.assertNotIn("telegram", cfg)
         self.assertEqual(len(cfg["watchlist_symbols"]), 10)
 
+    def test_11_no_credentials_env_loading_or_unprotected_secret_patterns(self):
+        import re
+        secret_patterns = re.compile(
+            r"(-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+            r"\bghp_[A-Za-z0-9]{20,}\b|"
+            r"\bgithub_pat_[A-Za-z0-9_]{20,}\b|"
+            r"\bAKIA[0-9A-Z]{16}\b|"
+            r"\bAIza[0-9A-Za-z_-]{35}\b|"
+            r"\bsk-[A-Za-z0-9]{20,}\b|"
+            r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b)"
+        )
+        env_reader = re.compile(r"(load_dotenv|python-dotenv|\bos\.environ\b|\bos\.getenv\b)")
+        files = [PROJECT_DIR / "main.py", PROJECT_DIR / "config.json"] + sorted((PROJECT_DIR / "agents").glob("*.py"))
+        for fp in files:
+            text = fp.read_text(encoding="utf-8")
+            self.assertIsNone(secret_patterns.search(text), f"{fp.name} içinde gizli anahtar kalıbı bulundu")
+            self.assertIsNone(env_reader.search(text), f"{fp.name} içinde ortam/.env okuyucu bulundu")
+
+        gitignore = (PROJECT_DIR / ".gitignore").read_text(encoding="utf-8")
+        for required in (".env", ".env.*", "*.keystore", "*.jks", "key.properties", "*.db", "*.sqlite", "/data/"):
+            self.assertIn(required, gitignore, f".gitignore içinde {required} kuralı eksik")
+
+
+class TestCoordinationAndResilience(unittest.TestCase):
+
+    def setUp(self):
+        with open(PROJECT_DIR / "config.json", "r", encoding="utf-8") as f:
+            self.config = json.load(f)
+        self.bars = make_synthetic_bars(120, start_price=100.0)
+
+    def test_11_trailing_stop_persists_after_initial_breakeven(self):
+        """Alerts: +1R breakeven sonrası gelen ikinci fiyat yükselişinde trailing stop diske kalıcı yazılmalı."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pf_path = os.path.join(tmpdir, "portfolio.json")
+            log_path = os.path.join(tmpdir, "broker_log.json")
+            pf = reset_portfolio(500.0, path=pf_path)
+
+            plan = {
+                "symbol": "SOLUSDT",
+                "setup": "orb",
+                "interval": "5m",
+                "bar_start": "2026-03-10 09:55",
+                "entry": 100.0,
+                "stop": 95.0,
+                "target": 125.0,
+                "breakeven_trigger": 105.0,
+                "reward_to_risk": 5.0,
+                "flat_by": "2099-01-01T00:00:00Z",
+            }
+            budget_doc = size_position(plan=plan, config=self.config, portfolio=pf, live_price=100.0)
+            order = budget_doc["orders"][0]
+            risk_doc = check_order_risk(
+                order=order,
+                config=self.config,
+                portfolio=pf,
+                news_report={"veto": False},
+                whale_report={"veto": False},
+                timemachine_report={"approved": True},
+            )
+            execute_paper_buy(
+                order=order,
+                risk_doc=risk_doc,
+                config=self.config,
+                portfolio_path=pf_path,
+                log_path=log_path,
+            )
+
+            # 1. adım: Fiyat 106 -> initial breakeven move
+            mon1 = monitor_open_positions(
+                config=self.config,
+                portfolio_path=pf_path,
+                log_path=log_path,
+                live_prices_override={"SOLUSDT": 106.0},
+            )
+            self.assertEqual(len(mon1["breakeven_events"]), 1)
+            stop_after_1 = load_portfolio(self.config, path=pf_path)["positions"][0]["stop_loss"]
+
+            # 2. adım: Fiyat 115 -> trailing stop yukarı çekilmeli ve diske yazılmalı
+            mon2 = monitor_open_positions(
+                config=self.config,
+                portfolio_path=pf_path,
+                log_path=log_path,
+                live_prices_override={"SOLUSDT": 115.0},
+            )
+            self.assertEqual(len(mon2["breakeven_events"]), 0)
+            stop_after_2 = load_portfolio(self.config, path=pf_path)["positions"][0]["stop_loss"]
+            self.assertGreater(stop_after_2, stop_after_1)
+            self.assertAlmostEqual(stop_after_2, 110.0, places=4)
+
+    def test_12_risk_gate_enforces_veto_contract_and_duplicate_bar_idempotency(self):
+        """Risk Gate: haber/balina vetosu, boş TimeMachine, miktar tutarsızlığı ve aynı mum tekrarını engellemeli."""
+        hit = analyze_symbol_setups("SOLUSDT", self.bars, or_minutes=15)
+        entry_doc = check_entry(
+            symbol="SOLUSDT",
+            setup=hit["primary_setup"],
+            level=hit["level"],
+            interval="5m",
+            or_minutes=15,
+            bars=self.bars,
+            write_path=None,
+        )
+        plan = build_exit_plan(entry_doc=entry_doc, config=self.config, stop_rule="auto", write_path=None)
+        self.assertEqual(plan["bar_start"], entry_doc["bar_start"])
+        self.assertRegex(plan["flat_by"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+        pf = {"cash": 500.0, "total_equity": 500.0, "positions": [], "closed_trades": []}
+        order = size_position(plan=plan, config=self.config, portfolio=pf, live_price=plan["entry"], write_path=None)["orders"][0]
+
+        # Boş timemachine raporu fail-closed olmalı
+        r_empty_tm = check_order_risk(
+            order=order, config=self.config, portfolio=pf,
+            news_report={"veto": False}, whale_report={"veto": False}, timemachine_report={}, write_path=None,
+        )
+        self.assertEqual(r_empty_tm["verdict"], "BLOCK")
+
+        # Haber vetosu
+        r_news = check_order_risk(
+            order=order, config=self.config, portfolio=pf,
+            news_report={"veto": True, "veto_reason": "hack_exploit"}, whale_report={"veto": False},
+            timemachine_report={"approved": True}, write_path=None,
+        )
+        self.assertEqual(r_news["verdict"], "BLOCK")
+        self.assertTrue(any("news_veto" in r for r in r_news["reasons"]))
+
+        # Miktar tutarsızlığı (qty != qty_num)
+        tampered = json.loads(json.dumps(order))
+        tampered["qty_num"] = float(order["qty_num"]) + 10.0
+        r_tamper = check_order_risk(
+            order=tampered, config=self.config, portfolio=pf,
+            news_report={"veto": False}, whale_report={"veto": False},
+            timemachine_report={"approved": True}, write_path=None,
+        )
+        self.assertEqual(r_tamper["verdict"], "BLOCK")
+
+        # Aynı kapanış mumundan kapanmış işlem varsa duplicate_bar ile engellenmeli
+        pf_same_bar = {
+            "cash": 500.0,
+            "total_equity": 500.0,
+            "positions": [],
+            "closed_trades": [{
+                "symbol": "SOLUSDT",
+                "interval": "5m",
+                "entry_bar_start": entry_doc["bar_start"],
+                "closed_at": "2020-01-01T00:00:00Z",
+                "pnl_usd": 5.0,
+            }],
+        }
+        r_dup = check_order_risk(
+            order=order, config=self.config, portfolio=pf_same_bar,
+            news_report={"veto": False}, whale_report={"veto": False},
+            timemachine_report={"approved": True}, write_path=None,
+        )
+        self.assertEqual(r_dup["verdict"], "BLOCK")
+        self.assertTrue(any("duplicate_bar" in r for r in r_dup["reasons"]))
+
+    def test_13_orchestrator_partial_failure_resilience_and_cooldown(self):
+        """Orkestratör: tek adaydaki veri/haber hatası taramayı çökertmemeli; aynı mum ve stop cooldown engellemeli."""
+        import datetime as dt
+        from unittest.mock import patch
+        import main as main_mod
+        from agents.market_data import MarketDataError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(self.config, fh)
+
+            orch = main_mod.MultiAgentOrchestrator(config_path=cfg_path)
+            orch.data_dir = tmpdir
+            orch.portfolio_path = os.path.join(tmpdir, "portfolio.json")
+            orch.log_path = os.path.join(tmpdir, "broker_log.json")
+            pf = reset_portfolio(500.0, path=orch.portfolio_path)
+
+            # 1. Kısmi veri hatası: fetch_klines patlasa bile evaluate_candidate_pipeline düzgün dict döner
+            with patch.object(main_mod, "fetch_klines", side_effect=MarketDataError("timeout")):
+                res = orch.evaluate_candidate_pipeline({"symbol": "SOLUSDT", "bar_time": "2026-03-10 09:55"}, pf)
+            self.assertEqual(res["status"], "error")
+            self.assertEqual(res["stage"], "data")
+
+            # 2. Haber/Balina beklenmedik hata verse bile çökmez, güvenli varsayılanla devam edip TimeMachine/Entry akışını bozmaz
+            kdata = {"symbol": "SOLUSDT", "interval": "5m", "bars": self.bars, "forming": None, "last_price": self.bars[-1]["c"]}
+            with patch.object(main_mod, "fetch_klines", return_value=kdata), \
+                 patch.object(main_mod, "check_symbol_news", side_effect=RuntimeError("rss down")), \
+                 patch.object(main_mod, "analyze_whale_and_orderbook", side_effect=RuntimeError("depth down")):
+                res_deg = orch.evaluate_candidate_pipeline(
+                    {"symbol": "SOLUSDT", "primary_setup": "orb", "level": 100.5, "bar_time": "2026-03-10 09:55"},
+                    pf,
+                    execute_if_pass=False,
+                )
+            self.assertIn(res_deg["stage"], ("ready", "timemachine", "entry", "exit", "budget", "risk"))
+
+            # 3. Stop sonrası cooldown kontrolü
+            recent_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            pf_cd = {
+                "cash": 450.0,
+                "total_equity": 450.0,
+                "positions": [],
+                "closed_trades": [{
+                    "symbol": "SOLUSDT",
+                    "interval": "5m",
+                    "entry_bar_start": "2026-03-10 09:00",
+                    "exit_reason": "STOP_LOSS (Zarar Kes)",
+                    "closed_at": recent_iso,
+                    "pnl_usd": -25.0,
+                }],
+            }
+            res_cd = orch.evaluate_candidate_pipeline(
+                {"symbol": "SOLUSDT", "bar_time": "2026-03-10 09:55"},
+                pf_cd,
+                execute_if_pass=True,
+            )
+            self.assertEqual(res_cd["stage"], "cooldown")
+            self.assertEqual(res_cd["status"], "blocked")
+
+    def test_14_financial_edge_cases_in_entry_exit_budget_and_risk_agents(self):
+        """Finansal sınır durumları: NaN fail-closed, floor miktar, sahte R:R/notional engeli, sıfır fiyat koruması."""
+        from agents.exit_agent import ExitPlanError
+        from agents.budget_agent import BudgetError
+
+        # 1. Entry: level=0 veya negatif kapanışta ZeroDivisionError fırlatmadan no-data dönmeli
+        bad_entry = check_entry(
+            symbol="SOLUSDT",
+            setup="orb",
+            level=0.0,
+            interval="5m",
+            bars=self.bars,
+            write_path=None,
+        )
+        self.assertEqual(bad_entry["status"], "no-data")
+
+        # 2. Exit: geçersiz target_r / pct kuralı reddedilmeli, aşırı geniş stop %6 tavanına çekilmeli
+        hit = analyze_symbol_setups("SOLUSDT", self.bars, or_minutes=15)
+        entry_doc = check_entry(
+            symbol="SOLUSDT",
+            setup=hit["primary_setup"],
+            level=hit["level"],
+            interval="5m",
+            bars=self.bars,
+            write_path=None,
+        )
+        with self.assertRaises(ExitPlanError):
+            build_exit_plan(entry_doc=entry_doc, config=self.config, target_r=0.0, write_path=None)
+        with self.assertRaises(ExitPlanError):
+            build_exit_plan(entry_doc=entry_doc, config=self.config, stop_rule="pct:abc", write_path=None)
+
+        capped_plan = build_exit_plan(entry_doc=entry_doc, config=self.config, stop_rule="pct:15", write_path=None)
+        self.assertLessEqual(capped_plan["stop_pct"], 6.05)
+        self.assertGreater(capped_plan["target"], capped_plan["entry"])
+
+        # 3. Budget: floor yuvarlama sayesinde kullanılabilir nakit tamponu veya maks zarar sınırı aşılmamalı
+        pf = {"cash": 500.0, "total_equity": 500.0, "positions": [], "closed_trades": []}
+        tight_plan = {
+            "symbol": "BTCUSDT",
+            "setup": "orb",
+            "entry": 73506.0,
+            "stop": 71300.0,
+            "target": 78500.0,
+            "breakeven_trigger": 75712.0,
+            "flat_by": "2099-01-01T00:00:00Z",
+        }
+        b_doc = size_position(plan=tight_plan, config=self.config, portfolio=pf, live_price=73506.0, write_path=None)
+        self.assertIsNone(b_doc["refusal"])
+        self.assertLessEqual(b_doc["max_loss_usd"], 50.0)
+        self.assertLessEqual(b_doc["total_cost_usd"], 450.0 + 0.01)
+
+        with self.assertRaises(BudgetError):
+            size_position(
+                plan={"symbol": "BTCUSDT", "entry": -10.0, "stop": -20.0, "target": -5.0},
+                config=self.config,
+                portfolio=pf,
+                write_path=None,
+            )
+
+        # 4. Risk: NaN ve şişirilmiş sahte R:R / notional değerleri fail-closed BLOCK olmalı
+        order = b_doc["orders"][0]
+        nan_order = json.loads(json.dumps(order))
+        nan_order["notional_usd"] = float("nan")
+        r_nan = check_order_risk(
+            order=nan_order,
+            config=self.config,
+            portfolio=pf,
+            news_report={"veto": False},
+            whale_report={"veto": False},
+            timemachine_report={"approved": True},
+            write_path=None,
+        )
+        self.assertEqual(r_nan["verdict"], "BLOCK")
+
+        spoof_rr_order = json.loads(json.dumps(order))
+        spoof_rr_order["take_profit_limit_price"] = str(73506.0 + 500.0)  # gerçek R:R < 0.25
+        spoof_rr_order["plan"]["reward_risk"] = 3.0  # sahte yüksek R:R beyanı
+        r_spoof = check_order_risk(
+            order=spoof_rr_order,
+            config=self.config,
+            portfolio=pf,
+            news_report={"veto": False},
+            whale_report={"veto": False},
+            timemachine_report={"approved": True},
+            write_path=None,
+        )
+        self.assertEqual(r_spoof["verdict"], "BLOCK")
+        self.assertTrue(any("reward_risk" in r for r in r_spoof["reasons"]))
+
+    def test_15_timemachine_statistical_edge_cases(self):
+        """TimeMachine: sıfır/negatif replays, bozuk mum havuzu ve çift uzunluklu yüzdelik interpolasyonu."""
+        from agents.timemachine_agent import (
+            TimeMachineError,
+            _pct,
+            build_ratio_pool,
+            evaluate_verdict,
+            simulate_monte_carlo,
+        )
+
+        # Doğrusal interpolasyonlu yüzdelik dilim: [10, 20, 30, 40] için medyan 25.0 olmalı
+        self.assertAlmostEqual(_pct([10.0, 20.0, 30.0, 40.0], 0.50), 25.0, places=6)
+        self.assertAlmostEqual(_pct([10.0], 0.95), 10.0, places=6)
+        self.assertEqual(_pct([], 0.50), 0.0)
+
+        pool = build_ratio_pool(self.bars, session_len=12)
+        with self.assertRaises(TimeMachineError):
+            simulate_monte_carlo(pool, entry=100.0, stop=98.0, target=104.0, replays=0)
+        with self.assertRaises(TimeMachineError):
+            simulate_monte_carlo(pool, entry=100.0, stop=98.0, target=104.0, bars_to_replay=0)
+
+        bad_bars = [
+            {"t": i * 300, "o": 0.0, "h": 0.0, "l": 0.0, "c": 0.0, "v": 0.0}
+            for i in range(70)
+        ]
+        with self.assertRaises(TimeMachineError):
+            build_ratio_pool(bad_bars, session_len=12)
+
+        verdict, approved, win_share, even_share = evaluate_verdict(
+            {"p_target": 0.0, "p_stop": 0.0, "r_at_target": -1.0, "avg_R": 0.0, "p_green": 0.0}
+        )
+        self.assertFalse(approved)
+        self.assertEqual(win_share, 0.0)
+        self.assertAlmostEqual(even_share, 0.5, places=4)
+
+    def test_16_security_xxe_https_and_symbol_validation(self):
+        """Güvenlik: XXE/DTD engelleme, HTTPS/yönlendirme doğrulaması, boyut sınırı ve sembol doğrulaması."""
+        from unittest.mock import patch
+        from agents.market_data import MarketDataError, http_get_json, normalize_symbol
+        from agents.news_agent import _safe_parse_rss_xml
+
+        # 1. XXE / Billion Laughs DTD bildirimleri reddedilmeli
+        xxe_payload = (
+            b'<?xml version="1.0"?>'
+            b'<!DOCTYPE foo [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
+            b'<rss><channel><item><title>&lol2;</title></item></channel></rss>'
+        )
+        with self.assertRaises(ValueError):
+            _safe_parse_rss_xml(xxe_payload)
+
+        # CDATA içinde metin olarak gecen DOCTYPE geçerli RSS'i bozmamalı
+        valid_rss = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<rss><channel><item><title><![CDATA[BTC <!DOCTYPE> news]]></title></item></channel></rss>'
+        )
+        root = _safe_parse_rss_xml(valid_rss)
+        self.assertEqual(len(list(root.iter("item"))), 1)
+
+        # 2. Sembol enjeksiyonu reddedilmeli
+        for bad_sym in ("BTC?limit=1", "../ETH", "SOL&x=1", ""):
+            with self.assertRaises(MarketDataError):
+                normalize_symbol(bad_sym)
+
+        # 3. HTTP (HTTPS dışı) URL reddedilmeli
+        with self.assertRaises(MarketDataError):
+            http_get_json("http://api.binance.com/api/v3/ticker/price")
+
+        # 4. HTTPS dışı yönlendirme ve boyut sınırı engellenmeli
+        class _FakeResp:
+            def __init__(self, body: bytes, final_url: str):
+                self._body = body
+                self._url = final_url
+
+            def geturl(self):
+                return self._url
+
+            def read(self, n=-1):
+                return self._body[:n] if n >= 0 else self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("urllib.request.urlopen", return_value=_FakeResp(b"{}", "http://evil.example.com/")):
+            with self.assertRaises(MarketDataError):
+                http_get_json("https://api.binance.com/api/v3/ticker/price")
+
+        with patch("urllib.request.urlopen", return_value=_FakeResp(b'{"a":123456}', "https://api.binance.com/x")):
+            with self.assertRaises(MarketDataError):
+                http_get_json("https://api.binance.com/x", max_bytes=5)
+
 
 if __name__ == "__main__":
     unittest.main()

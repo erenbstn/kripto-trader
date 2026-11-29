@@ -61,6 +61,9 @@ class YahooProvider implements MarketDataProvider {
     if (!supports(instrument, interval)) {
       throw ProviderException(id, 'desteklenmeyen dilim: ${interval.code}');
     }
+    if (!isValidProviderSymbol(instrument.symbol)) {
+      throw ProviderException(id, 'geçersiz sembol');
+    }
     final q = _query(interval, limit);
     Object? lastErr;
     for (final host in hosts) {

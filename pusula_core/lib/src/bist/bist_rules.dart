@@ -36,12 +36,16 @@ class BistRules {
 
   /// En yakın fiyat adımına yuvarlar.
   static double roundToTick(double price) {
+    if (!price.isFinite || price <= 0) return 0.0;
     final tick = tickSize(price);
     return double.parse(((price / tick).roundToDouble() * tick).toStringAsFixed(2));
   }
 
   /// Önceki kapanışa göre taban ve tavan fiyat. Taban yukarı, tavan aşağı adıma oturtulur.
   static ({double floor, double ceiling}) dailyLimits(double previousClose) {
+    if (!previousClose.isFinite || previousClose <= 0) {
+      return (floor: 0.0, ceiling: 0.0);
+    }
     final rawUp = previousClose * (1 + dailyLimitPct / 100);
     final rawDown = previousClose * (1 - dailyLimitPct / 100);
     return (
@@ -52,11 +56,19 @@ class BistRules {
 
   /// Fiyat tavana/tabana yapışık mı? (stopun çalışmayabileceği durum)
   static bool isAtLimit(double price, double previousClose, {double tolerancePct = 0.3}) {
+    if (!price.isFinite || !previousClose.isFinite || price <= 0 || previousClose <= 0) {
+      return false;
+    }
     final l = dailyLimits(previousClose);
     final tol = previousClose * tolerancePct / 100;
     return price >= l.ceiling - tol || price <= l.floor + tol;
   }
 
-  /// Verilen tutarla alınabilecek tam lot sayısı.
-  static int lotsFor(double amountTry, double price) => price <= 0 ? 0 : (amountTry / price).floor();
+  /// Verilen tutarla alınabilecek tam lot sayısı (yalnızca spot / pozitif tutar).
+  static int lotsFor(double amountTry, double price) {
+    if (!amountTry.isFinite || !price.isFinite || amountTry <= 0 || price <= 0) {
+      return 0;
+    }
+    return (amountTry / price).floor();
+  }
 }

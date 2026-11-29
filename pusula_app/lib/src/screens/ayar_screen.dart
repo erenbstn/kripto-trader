@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pusula_core/pusula_core.dart';
 
 import '../background/background_scheduler.dart';
 import '../state/pusula_controller.dart';
 import '../storage/app_settings.dart';
+import '../storage/sqlite_storage.dart';
 import '../theme/gunduz_theme.dart';
 import '../update/app_updater.dart';
 import '../widgets/common.dart';
@@ -53,7 +55,7 @@ class _AyarBudgetFieldState extends State<_AyarBudgetField> {
   void _submit() {
     final parsed = parseTryInput(_ctrl.text);
     if (parsed == null || parsed < 1000) {
-      setState(() => _error = 'En az ₺1.000 gir');
+      setState(() => _error = 'En az ₺1.000 geçerli bir tutar girin');
       return;
     }
     setState(() => _error = null);
@@ -71,6 +73,9 @@ class _AyarBudgetFieldState extends State<_AyarBudgetField> {
             controller: _ctrl,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             textInputAction: TextInputAction.done,
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
             onSubmitted: (_) => _submit(),
             decoration: InputDecoration(
               isDense: true,
@@ -78,7 +83,6 @@ class _AyarBudgetFieldState extends State<_AyarBudgetField> {
               hintText: 'Örn. 200000',
               errorText: _error,
               suffixText: '₺',
-              border: const OutlineInputBorder(),
             ),
           ),
         ),
@@ -184,8 +188,14 @@ class AyarScreen extends ConsumerWidget {
                 SwitchListTile.adaptive(
                   key: const Key('switch_ayar_scan_all_bist'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Tüm Borsa İstanbul hisselerini tara'),
-                  subtitle: const Text('Açık: 300+ BIST hissesi · Kapalı: BIST 30'),
+                  title: const Text(
+                    'Tüm Borsa İstanbul hisselerini tara',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    'Açık: 300+ BIST hissesi · Kapalı: BIST 30',
+                    style: TextStyle(fontSize: 12, color: p.textDim),
+                  ),
                   value: s.scanAllBistUniverse,
                   onChanged: controller.toggleScanAllBistUniverse,
                 ),
@@ -193,8 +203,14 @@ class AyarScreen extends ConsumerWidget {
                 SwitchListTile.adaptive(
                   key: const Key('switch_ayar_scan_only_favorites'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Yalnızca favori varlıkları tara'),
-                  subtitle: const Text('Kendim Seçeyim: sadece seçili BIST + 10 kripto'),
+                  title: const Text(
+                    'Yalnızca favori varlıkları tara',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    'Kendim Seçeyim: sadece seçili BIST + 10 kripto',
+                    style: TextStyle(fontSize: 12, color: p.textDim),
+                  ),
                   value: s.scanOnlyFavorites,
                   onChanged: controller.toggleScanOnlyFavorites,
                 ),
@@ -246,6 +262,7 @@ class AyarScreen extends ConsumerWidget {
                 value: s.batterySaverMode,
                 onChanged: controller.toggleBatterySaver,
               ),
+              const SizedBox(height: 4),
             ],
           ),
         ),
@@ -306,11 +323,58 @@ class AyarScreen extends ConsumerWidget {
                   icon: Icons.notifications_outlined,
                   title: 'Yerel bildirim kanalları',
                   trailing: TextButton(
+                    key: const Key('btn_test_local_notification'),
                     onPressed: controller.triggerSampleNotification,
                     child: const Text('Test Et'),
                   ),
                 ),
               ),
+              if (!kIsWeb && !state.notificationsEnabled)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: p.coral.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.coral.withValues(alpha: 0.35)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ExcludeSemantics(
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Icon(Icons.notifications_off_outlined, size: 18, color: p.coral),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Android bildirim izni kapalı. Sinyal ve hedef uyarılarını görebilmek için izin verin.',
+                                style: TextStyle(fontSize: 12, color: p.text, height: 1.35),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_request_notification_permission'),
+                            onPressed: controller.requestNotificationPermission,
+                            icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                            label: const Text('Bildirim İzni Ver'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               SwitchListTile(
                 title: const Text('Sinyal Kanalı (Yüksek Önem)', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
                 subtitle: Text(
@@ -350,6 +414,7 @@ class AyarScreen extends ConsumerWidget {
                 value: s.quietHoursEnabled,
                 onChanged: (v) => controller.updateNotificationChannels(quietHoursEnabled: v),
               ),
+              const SizedBox(height: 4),
             ],
           ),
         ),
@@ -410,6 +475,7 @@ class AyarScreen extends ConsumerWidget {
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: const EdgeInsets.only(bottom: 6),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.start,
                   title: const Text(
                     'Üretici pil kısıtlaması muafiyet adımları',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -436,41 +502,84 @@ class AyarScreen extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const CardHeader(
+                CardHeader(
                   icon: Icons.cloud_done_outlined,
                   title: 'Veri kaynakları sağlığı',
+                  trailing: state.lastRefreshedAt != null
+                      ? Text(
+                          '${Fmt.clockTrt(state.lastRefreshedAt!)} TRT',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: p.textDim,
+                            fontFeatures: GunduzTheme.tabularFigures,
+                          ),
+                        )
+                      : null,
                 ),
                 const Gap(10),
-                if (state.providerHealthList.isEmpty)
+                if (state.providerHealthList.isEmpty) ...[
                   Text(
                     'İlk tarama çalıştığında Binance, Yahoo Finance ve İş Yatırım sağlık ölçütleri burada görünür.',
                     style: TextStyle(fontSize: 12.5, color: p.textDim, height: 1.35),
-                  )
-                else
+                  ),
+                  if (!state.isDemo) ...[
+                    const Gap(10),
+                    OutlinedButton.icon(
+                      onPressed: state.isLoading ? null : () => controller.refreshLiveMarketData(forceRefresh: true),
+                      icon: const Icon(Icons.radar, size: 16),
+                      label: Text(state.isLoading ? 'Taranıyor…' : 'Şimdi Tara'),
+                    ),
+                  ],
+                ] else
                   for (final (i, ph) in state.providerHealthList.indexed) ...[
                     if (i > 0) const Divider(),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        children: [
-                          Icon(
-                            ph.healthy ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-                            size: 16,
-                            color: ph.healthy ? p.profit : p.coral,
+                    Builder(
+                      builder: (context) {
+                        final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14.0).clamp(1.0, 2.5);
+                        final statsText = Text(
+                          'Başarılı: ${ph.successCount} · Hata: ${ph.failureCount}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textDim,
+                            fontFeatures: GunduzTheme.tabularFigures,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              ph.label,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                            ),
+                        );
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  ExcludeSemantics(
+                                    child: Icon(
+                                      ph.healthy ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+                                      size: 16,
+                                      color: ph.healthy ? p.profit : p.coral,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      ph.label,
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  if (textScale < 1.4) ...[
+                                    const SizedBox(width: 8),
+                                    statsText,
+                                  ],
+                                ],
+                              ),
+                              if (textScale >= 1.4) ...[
+                                const SizedBox(height: 4),
+                                Padding(padding: const EdgeInsets.only(left: 24), child: statsText),
+                              ],
+                            ],
                           ),
-                          Text(
-                            'Başarılı: ${ph.successCount} · Hata: ${ph.failureCount}',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.textDim),
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   ],
               ],
@@ -500,8 +609,8 @@ class AyarScreen extends ConsumerWidget {
                 ),
                 const Gap(10),
                 Text(
-                  '• Gizlilik: Kişisel veri, analitik, konum veya borsa/aracı kurum API anahtarı toplanmaz; '
-                  'tüm veriler yalnızca cihazda tutulur.\n'
+                  '• Gizlilik: Kişisel veri, analitik/telemetri, konum veya borsa/aracı kurum API anahtarı toplanmaz; '
+                  'tüm veriler yalnızca cihazdaki SQLite veritabanında tutulur.\n'
                   '• Veri Kaynağı ve Lisans: BIST verileri ~15 dk gecikmelidir (Yahoo / İş Yatırım); '
                   'ticari yeniden dağıtım lisans gerektirir.\n'
                   '• Hukuki Not: Yatırım tavsiyesi değildir; Türkiye\'de üçüncü kişilere öneri yayımlamak '
@@ -520,10 +629,32 @@ class AyarScreen extends ConsumerWidget {
                       label: const Text('Gizlilik ve Play Beyanı'),
                     ),
                     OutlinedButton.icon(
+                      key: const Key('btn_export_backup'),
+                      onPressed: () => _showExportBackupDialog(context, controller),
+                      icon: const Icon(Icons.upload_file_outlined, size: 16),
+                      label: const Text('Yedeği Dışa Aktar'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_import_backup'),
+                      onPressed: () => _showImportBackupDialog(context, controller),
+                      icon: const Icon(Icons.download_for_offline_outlined, size: 16),
+                      label: const Text('Yedeği İçe Aktar'),
+                    ),
+                    OutlinedButton.icon(
                       key: const Key('btn_reset_defaults'),
-                      onPressed: controller.resetSettingsToDefault,
+                      onPressed: () => _confirmResetDefaults(context, controller),
                       icon: const Icon(Icons.restart_alt, size: 16),
                       label: const Text('Ayarları Sıfırla'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_delete_all_data'),
+                      onPressed: () => _confirmDeleteAllData(context, controller),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: p.loss,
+                        side: BorderSide(color: p.loss.withValues(alpha: 0.45)),
+                      ),
+                      icon: const Icon(Icons.delete_forever_outlined, size: 16),
+                      label: const Text('Tüm Verileri Sil'),
                     ),
                   ],
                 ),
@@ -535,54 +666,132 @@ class AyarScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _showRepoDialog(
-    BuildContext context,
-    PusulaController controller,
-    String currentRepo,
-  ) async {
-    final textCtrl = TextEditingController(text: currentRepo);
-    await showDialog<void>(
+  Future<void> _confirmResetDefaults(BuildContext context, PusulaController controller) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('GitHub Releases Deposu'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Uygulama güncellemelerini kontrol edeceği GitHub deposunu "kullanici/depo" biçiminde yazın:',
-              style: TextStyle(fontSize: 12.5, height: 1.35),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              key: const Key('field_update_repo'),
-              controller: textCtrl,
-              decoration: const InputDecoration(
-                hintText: 'ornek-kullanici/kripto-trader',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-          ],
+        title: const Text('Ayarları Sıfırla'),
+        content: const Text(
+          'Bütçe, risk iştahı, seçili favoriler, tema ve bildirim tercihleri varsayılan değerlere döndürülecek. Devam edilsin mi?',
+          style: TextStyle(fontSize: 13, height: 1.4),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
+            key: const Key('btn_cancel_reset_defaults'),
+            onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Vazgeç'),
           ),
           FilledButton(
-            key: const Key('btn_save_update_repo'),
-            onPressed: () {
-              controller.updateGitHubRepo(textCtrl.text);
-              Navigator.of(ctx).pop();
-            },
-            child: const Text('Kaydet'),
+            key: const Key('btn_confirm_reset_defaults'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Sıfırla'),
           ),
         ],
       ),
     );
-    textCtrl.dispose();
+    if (confirmed == true) {
+      await controller.resetSettingsToDefault();
+    }
   }
+
+  Future<void> _confirmDeleteAllData(BuildContext context, PusulaController controller) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tüm Yerel Verileri Sil'),
+        content: const Text(
+          'Cihazdaki tüm sinyal günlüğü, haftalık raporlar, mum önbelleği, strateji sürümleri, '
+          'bildirim geçmişi, güncelleme önbelleği ve ayarlar kalıcı olarak silinecek. Bu işlem geri alınamaz.',
+          style: TextStyle(fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('btn_cancel_delete_all_data'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('btn_confirm_delete_all_data'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Kalıcı Olarak Sil'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.deleteAllLocalData();
+    }
+  }
+
+  Future<void> _showExportBackupDialog(BuildContext context, PusulaController controller) async {
+    final jsonText = await controller.exportBackupJson();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Yerel JSON Yedeği'),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Bu yedek yalnızca cihazınızdaki ayarları, sinyalleri, raporları, strateji sürümlerini ve bildirimleri içerir; hiçbir sunucuya gönderilmez.',
+                style: TextStyle(fontSize: 12, height: 1.35),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    jsonText,
+                    key: const Key('text_exported_backup_json'),
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Kapat'),
+          ),
+          FilledButton.icon(
+            key: const Key('btn_copy_backup_json'),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: jsonText));
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop();
+              }
+            },
+            icon: const Icon(Icons.copy, size: 16),
+            label: const Text('Panoya Kopyala'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showImportBackupDialog(BuildContext context, PusulaController controller) => showDialog<void>(
+        context: context,
+        builder: (_) => _ImportBackupDialog(onImport: controller.importBackupJson),
+      );
+
+  Future<void> _showRepoDialog(
+    BuildContext context,
+    PusulaController controller,
+    String currentRepo,
+  ) =>
+      showDialog<void>(
+        context: context,
+        builder: (_) => _RepoEditDialog(
+          initialRepo: currentRepo,
+          onSave: controller.updateGitHubRepo,
+        ),
+      );
 
   void _showPrivacyDialog(BuildContext context) {
     showDialog<void>(
@@ -591,8 +800,17 @@ class AyarScreen extends ConsumerWidget {
         title: const Text('Gizlilik, Lisans ve Play Beyanı'),
         content: const SingleChildScrollView(
           child: Text(
-            '1. Gizlilik: Pusula hiçbir kişisel kimlik, hesap, konum, reklam kimliği veya aracı kurum API anahtarı istemez ve toplamaz. Bütçe tutarı yalnızca cihazda yerel olarak saklanır.\n\n'
-            '2. Bağlanılan Açık Uçlar: Binance açık piyasa verisi (data-api.binance.vision), Yahoo Finance (.IS / -USD) ve İş Yatırım.\n\n'
+            '1. Gizlilik ve Yerel Depolama: Pusula hiçbir kişisel kimlik, hesap, konum, reklam kimliği, '
+            'telemetri veya aracı kurum API anahtarı istemez ve toplamaz. Tüm veriler yalnızca cihazdaki '
+            'SQLite veritabanında (candle_cache, signal_journal, weekly_reports, app_settings, '
+            'strategy_versions, notifications) saklanır; Ayarlar üzerinden JSON olarak dışa/içe aktarılabilir '
+            'veya tek dokunuşla tamamen silinebilir. Bütçe tutarı loglara veya ağa asla yazılmaz.\n\n'
+            '2. Bağlanılan Açık Uçlar (Yalnızca HTTPS GET): Binance açık piyasa verisi '
+            '(data-api.binance.vision, api.binance.com, api1.binance.com), Yahoo Finance '
+            '(query2/query1.finance.yahoo.com), İş Yatırım (www.isyatirim.com.tr), açık kripto RSS ve '
+            'Korku/Açgözlülük akışları (cointelegraph.com, coindesk.com, api.alternative.me) ile '
+            'isteğe bağlı GitHub Releases güncelleme denetimi (api.github.com, github.com; Ayarlar\'dan '
+            'kapatılabilir). Telegram veya dış mesajlaşma servisi yoktur.\n\n'
             '3. Yasal Uyarı ve SPK Notu: Üretilen hiçbir içerik yatırım tavsiyesi değildir. Türkiye\'de başkalarına yönelik al/sat önerisi yayımlamak SPK mevzuatına tabi olabilir; yayın öncesi uzman görüşü alınmalıdır.\n\n'
             '4. Veri Lisansı: Yahoo ve BIST verileri yalnızca kişisel kullanım içindir; ticari yeniden dağıtım Borsa İstanbul lisansına tabidir.\n\n'
             '5. Google Play Beyanı: Finansal işlem/cüzdan sunmaz (yalnızca analiz); Veri Güvenliği: Toplanan/paylaşılan veri yok; Ön plan servisi: dataSync (kullanıcı isteğiyle).',
@@ -651,7 +869,7 @@ class _AppUpdateCard extends StatelessWidget {
             Text(
               kIsWeb
                   ? 'Web sürümü sayfa yenilendiğinde otomatik güncellenir; Android APK güncellemeleri GitHub Releases üzerinden indirilir.'
-                  : 'Yeni sürüm yayımlandığında tek dokunuşla APK indirilir ve verilerin korunarak üzerine kurulur.',
+                  : 'Yeni sürüm yayımlandığında tek dokunuşla APK indirilir ve verileriniz korunarak üzerine kurulur.',
               style: TextStyle(fontSize: 12, color: p.textDim, height: 1.35),
             ),
             const Gap(10),
@@ -660,9 +878,11 @@ class _AppUpdateCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     'Depo: $repoText',
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                 ),
+                const SizedBox(width: 8),
                 TextButton.icon(
                   key: const Key('btn_configure_update_repo'),
                   onPressed: onEditRepo,
@@ -735,6 +955,183 @@ class _AppUpdateCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _RepoEditDialog extends StatefulWidget {
+  const _RepoEditDialog({required this.initialRepo, required this.onSave});
+
+  final String initialRepo;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_RepoEditDialog> createState() => _RepoEditDialogState();
+}
+
+class _RepoEditDialogState extends State<_RepoEditDialog> {
+  late final TextEditingController _textCtrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _textCtrl = TextEditingController(text: widget.initialRepo);
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final clean = _textCtrl.text.trim();
+    if (clean.isNotEmpty && !AppUpdateService.isValidGitHubRepo(clean)) {
+      setState(() => _errorText = 'Depo adı "kullanici/depo" biçiminde olmalıdır.');
+      return;
+    }
+    widget.onSave(clean);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('GitHub Releases Deposu'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Uygulama güncellemelerini kontrol edeceği GitHub deposunu "kullanici/depo" biçiminde yazın:',
+            style: TextStyle(fontSize: 12.5, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('field_update_repo'),
+            controller: _textCtrl,
+            onChanged: (_) {
+              if (_errorText != null) {
+                setState(() => _errorText = null);
+              }
+            },
+            onSubmitted: (_) => _save(),
+            decoration: InputDecoration(
+              hintText: 'ornek-kullanici/kripto-trader',
+              errorText: _errorText,
+              isDense: true,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Vazgeç'),
+        ),
+        FilledButton(
+          key: const Key('btn_save_update_repo'),
+          onPressed: _save,
+          child: const Text('Kaydet'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ImportBackupDialog extends StatefulWidget {
+  const _ImportBackupDialog({required this.onImport});
+
+  final Future<BackupImportResult> Function(String jsonText) onImport;
+
+  @override
+  State<_ImportBackupDialog> createState() => _ImportBackupDialogState();
+}
+
+class _ImportBackupDialogState extends State<_ImportBackupDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final raw = _ctrl.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'Lütfen dışa aktarılan JSON yedeğini yapıştırın.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onImport(raw);
+      if (mounted) Navigator.of(context).pop();
+    } on FormatException catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = e.message;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Yedek içe aktarılamadı (${e.runtimeType}).';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('JSON Yedeği İçe Aktar'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Daha önce dışa aktardığınız Pusula JSON yedeğini yapıştırın. Yedek yalnızca cihaz içinde işlenir.',
+              style: TextStyle(fontSize: 12.5, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('field_import_backup_json'),
+              controller: _ctrl,
+              maxLines: 6,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+              decoration: InputDecoration(
+                hintText: '{"schemaVersion": 2, ...}',
+                errorText: _error,
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Vazgeç'),
+        ),
+        FilledButton(
+          key: const Key('btn_confirm_import_backup'),
+          onPressed: _busy ? null : _submit,
+          child: Text(_busy ? 'Aktarılıyor…' : 'İçe Aktar'),
+        ),
+      ],
     );
   }
 }

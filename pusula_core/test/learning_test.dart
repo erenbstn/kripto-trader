@@ -51,9 +51,22 @@ SignalRecord _makeClosedSignal({
 void main() {
   group('Faz 6 — Kendini Geliştirme, 30 Sinyal Aşırı Uyum Yasağı ve Sürüm Geri Alma', () {
     test('Wilson %95 güven aralığı uç ve orta değerlerde geçerli sınırlar üretir', () {
+      final empty = WilsonInterval.compute95(wins: 0, total: 0);
+      expect(empty.low, 0.0);
+      expect(empty.high, 1.0);
+
       final zero = WilsonInterval.compute95(wins: 0, total: 10);
       expect(zero.low, closeTo(0.0, 1e-6));
       expect(zero.high, greaterThan(0.20));
+
+      final full = WilsonInterval.compute95(wins: 100, total: 100);
+      expect(full.high, 1.0);
+      expect(full.low, inInclusiveRange(0.95, 1.0));
+
+      final clamped = WilsonInterval.compute95(wins: 50, total: 30);
+      expect(clamped.low, greaterThanOrEqualTo(0.0));
+      expect(clamped.high, 1.0);
+      expect(clamped.low, lessThanOrEqualTo(clamped.high));
 
       final half = WilsonInterval.compute95(wins: 15, total: 30);
       expect(half.low, closeTo(0.3315, 0.01));
@@ -142,6 +155,51 @@ void main() {
       expect(rolledBack!.version, '2.1.0');
       expect((await versionStore.active()).version, '2.1.0');
       expect((await versionStore.active()).paramsFor(SetupType.orb).minConfidenceScore, 55);
+
+      // Taban sürümde tekrar rollbackToPrevious() çağrısı null dönmeli (kendi üzerine/ileriye gitmemeli)
+      expect(await versionStore.rollbackToPrevious(), isNull);
+    });
+
+    test('NaN realizedR kayıtlarını süzer ve örneklem standart sapması (n-1) hesaplar', () async {
+      final journal = MemorySignalJournalStore();
+      final versionStore = MemoryStrategyVersionStore();
+      final optimizer = StrategyOptimizer(
+        journalStore: journal,
+        versionStore: versionStore,
+        clock: () => DateTime.utc(2026, 4, 19, 10, 0),
+      );
+
+      // 2 geçerli (+2R, 0R -> ort=1R, örneklem std=sqrt(2)) + 1 NaN kayıt
+      await journal.save(_makeClosedSignal(id: 'v1', strategy: SetupType.orb, regime: MarketRegime.bull, realizedR: 2.0));
+      await journal.save(_makeClosedSignal(id: 'v2', strategy: SetupType.orb, regime: MarketRegime.bull, realizedR: 0.0));
+      await journal.save(
+        _makeClosedSignal(id: 'bad', strategy: SetupType.orb, regime: MarketRegime.bull, realizedR: double.nan),
+      );
+
+      final proposal = await optimizer.evaluate();
+      final orb = proposal.statsByStrategy[SetupType.orb]!;
+      expect(orb.closedCount, 2);
+      expect(orb.avgR, closeTo(1.0, 1e-9));
+      expect(orb.stdDevR, closeTo(1.41421356, 1e-6));
+      expect(orb.avgRStandardError, closeTo(1.0, 1e-6));
+    });
+
+    test('MemoryStrategyVersionStore.clear() sürüm geçmişini taban sürüme sıfırlar', () async {
+      final store = MemoryStrategyVersionStore();
+      await store.applyNewVersion(
+        StrategyVersionRecord(
+          version: '2.9.0',
+          parentVersion: kStrategyVersion,
+          createdAt: DateTime.utc(2026, 5, 1),
+          rationale: 'Geçici sürüm',
+          byStrategy: {for (final s in SetupType.values) s: const StrategyParameters()},
+        ),
+      );
+      expect((await store.active()).version, '2.9.0');
+
+      await store.clear();
+      expect((await store.active()).version, kStrategyVersion);
+      expect((await store.history()).length, 1);
     });
   });
 }

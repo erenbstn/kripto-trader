@@ -2,6 +2,30 @@
 
 Uygulama ve strateji sürümleri burada tutulur. Her kayıt: ne değişti, neden, nasıl geri alınır.
 
+## pusula_app 1.1.1 & pusula_core 0.5.0 — 2026-11-29 (Güvenlik, SQLite v2, Gizlilik, Performans, WCAG AA Erişilebilirlik ve Test Genişletmesi)
+
+**Eklendi ve Güncellendi** (`pusula_core/`, `pusula_app/`, `agents/`, `araclar/`, `.github/workflows/release-apk.yml`, `docs/gizlilik-ve-play-beyan.md`)
+- **SQLite v2 Şeması ve Depolama Sertleştirmesi (`sqlite_storage.dart`):**
+  - Veritabanı şema sürümü `2` oldu; `strategy_versions` ve `notifications` tabloları, `signal_journal.status` ve `app_settings.updated_at` sütunları, 13 sorgu indeksi ve `v1 → v2` kayıpsız geçiş (`upgradeSchema`) eklendi.
+  - `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`, `journal_mode = WAL`, `synchronous = NORMAL` yapılandırıldı; bozuk satır temizliği ve JSON yedek içe aktarımında boyut/kayıt sınırları (`5 MB`, `10.000` sinyal, `1.000` rapor, `500` strateji sürümü, `2.000` bildirim) uygulandı.
+- **Gizlilik, Yedekleme ve Kalıcı Silme (`AndroidManifest.xml`, `sqlite_storage.dart`, `ayar_screen.dart`, `docs/gizlilik-ve-play-beyan.md`):**
+  - `android:allowBackup="false"` ve `android:fullBackupContent="false"` ile Android bulut yedeği kapatıldı.
+  - Ayarlar ekranına boyut/kayıt doğrulamalı `Yedeği Dışa Aktar` / `Yedeği İçe Aktar`, `Ayarları Sıfırla` ve tüm SQLite tablolarını, bildirim geçmişini, arka plan zamanlamalarını ve geçici APK önbelleğini temizleyen `Tüm Verileri Sil` (`clearAllData()` / `deleteAllLocalData()`) denetimleri eklendi.
+- **Güvenlik, HTTPS ve R8 Sertleştirme (`http_fetcher.dart`, `apk_downloader_io.dart`, `build.gradle.kts`, `proguard-rules.pro`, `keystore-olustur.ps1`, `.github/workflows/release-apk.yml`):**
+  - `NetworkHttpFetcher` yalnızca `HTTPS` bağlantıları kabul eder (geliştirme loopback köprüsü hariç), `userInfo` içeren URI'leri ve `10 MB` üstü yanıtları reddeder; hata mesajlarına tam URL veya kullanıcı bütçesi yazılmaz.
+  - Uygulama içi APK güncelleyici yalnızca güvenilir `github.com` / `api.github.com` / `*.githubusercontent.com` HTTPS yönlendirmelerini izler, `250 MB` sınırı ve ZIP/APK (`PK`) sihirli başlık doğrulaması uygular.
+  - Android `release` derlemesinde `isMinifyEnabled = true`, `isShrinkResources = true` ve `proguard-rules.pro` ile R8 küçültme etkinleştirildi; CI akışı R8 `mapping.txt` ve `.sha256` özetini üretir/arşivler. `keystore-olustur.ps1` rastgele güçlü parola üretir.
+- **Performans ve Durum Mimarisi (`indicators.dart`, `monte_carlo.dart`, `donut_3d_chart.dart`, `pusula_controller.dart`, `pusula_app_state.dart`, `demo_seed_builder.dart`, `scan_runner.dart`):**
+  - `Indicators.wilderRsiPair` ve `Float64List` dizileriyle ek liste kopyaları azaltıldı; `MonteCarloSimulator` önyükleme oranlarını `Float64List` üzerinde işleyerek bellek ayırmalarını düşürdü.
+  - `Donut3DChart` döndürme açısını `ValueNotifier` ile yöneterek sürükleme sırasında gereksiz widget yeniden kurulumunu önledi; `PusulaController` durum nesnesi ve tarama/tohum yardımcıları ayrıştırıldı.
+- **WCAG 2.1 AA Erişilebilirlik (`gunduz_theme.dart`, `common.dart`, `screens/`, `accessibility_audit_test.dart`):**
+  - `PusulaPalette.light` (GÜNDÜZ) ve `PusulaPalette.dark` (Phantom OLED) temalarında tüm metin/zemin ve rozet/çip renk çiftleri `>= 4.5:1` karşıtlık oranına getirildi; etkileşimli hedefler `>= 48×48 dp` ve `Semantics` etiketli yapıldı; büyük metin ölçeklerinde taşma koruması sağlandı.
+- **Geliştirici Ortamı (`araclar/ortam.ps1`, `araclar/ortam.sh`) ve Doğrulanmış Test Sayıları:**
+  - `PUSULA_DEV_ROOT` ortam değişkeni desteği eklendi (tanımsızsa `$HOME\dev`).
+  - Test kapsamı genişletildi ve doğrulandı: Python referans motoru **17 test** (`tests/test_multi_agent.py`), `pusula_core` **105 test**, `pusula_app` **77 test** (`sqlite_storage_test.dart`, `accessibility_audit_test.dart`, `charts_visualization_test.dart`, `state_architecture_test.dart` dahil).
+
+**Geri alma:** `git revert` ile önceki commit'e dönülebilir (SQLite v2 şema geçişi geriye dönük veri silmez; önceki sürüme dönüldüğünde eski tablolar korunur).
+
 ## pusula_app 1.1.1 — 2026-11-14 (GitHub Releases Uygulama İçi APK Güncelleyici ve Otomatik Derleme)
 
 **Eklendi ve Güncellendi** (`pusula_app/lib/src/update/`, `.github/workflows/release-apk.yml`, `araclar/keystore-olustur.ps1`, `araclar/surum-yayinla.ps1`)

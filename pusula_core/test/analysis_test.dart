@@ -372,5 +372,212 @@ void main() {
       expect(eval.signalRecord!.status, SignalStatus.open);
       expect(eval.signalRecord!.strategyVersion, '2.1.0');
     });
+
+    test('geçersiz veya NaN fiyatlarda ExitPlanner, MonteCarlo ve SetupScanner sıfıra bölme hatası üretmez', () {
+      final bars = buildBullSeries(sol, BarInterval.h1, count: 60);
+      final det = const SetupScanner().analyze(seriesOf(sol, BarInterval.h1, bars, t0))!;
+
+      expect(
+        () => const ExitPlanner().build(
+          SetupDetection(
+            instrument: sol,
+            interval: BarInterval.h1,
+            setups: det.setups,
+            primarySetup: det.primarySetup,
+            lastClose: double.nan,
+            triggerLevel: det.triggerLevel,
+            entryZoneLow: det.entryZoneLow,
+            entryZoneHigh: det.entryZoneHigh,
+            openingRangeHigh: det.openingRangeHigh,
+            openingRangeLow: det.openingRangeLow,
+            atr14: det.atr14,
+            rsi14: det.rsi14,
+            ma20: det.ma20,
+            vwap: det.vwap,
+            volumeRatio: det.volumeRatio,
+            takerBuyRatio: det.takerBuyRatio,
+            lastClosedBarTime: det.lastClosedBarTime,
+            rationale: det.rationale,
+          ),
+        ),
+        throwsA(isA<ExitPlanException>()),
+      );
+
+      expect(
+        () => const ExitPlanner(target1R: 1.0, target2R: 0.5).build(det),
+        throwsA(isA<ExitPlanException>()),
+      );
+
+      final badPlan = ExitPlan(
+        instrument: sol,
+        interval: BarInterval.h1,
+        primarySetup: SetupType.orb,
+        entryPrice: 100.0,
+        entryZoneLow: 99.5,
+        entryZoneHigh: 100.5,
+        stop: 95.0,
+        stopRule: 'atr',
+        stopLabel: 'test',
+        stopDistancePct: 5.0,
+        target1: 98.0,
+        target1R: 1.0,
+        target2: 95.0,
+        target2R: 2.0,
+        breakevenTrigger: 105.0,
+        rewardRisk: -1.0,
+        maxHoldBars: 10,
+        maxHoldDuration: const Duration(hours: 10),
+        invalidationRule: 'test',
+      );
+      expect(
+        () => const MonteCarloSimulator(replays: 50, seed: 1).simulate(badPlan, bars),
+        throwsA(isA<MonteCarloException>()),
+      );
+
+      final zeroBar = Candle(
+        openTimeMs: bars.last.openTimeMs + BarInterval.h1.ms,
+        open: 0.0,
+        high: 0.0,
+        low: 0.0,
+        close: 0.0,
+        volume: 0.0,
+        quoteVolume: 0.0,
+      );
+      expect(
+        const SetupScanner().analyze(seriesOf(sol, BarInterval.h1, [...bars, zeroBar], t0)),
+        isNull,
+      );
+    });
+
+    test('MonteCarlo ve Indicators istatistiksel sınır durumlarında NaN/RangeError üretmez', () {
+      final bars = buildBullSeries(sol, BarInterval.m5, count: 90);
+      final det = const SetupScanner().analyze(seriesOf(sol, BarInterval.m5, bars, t0))!;
+      final plan = const ExitPlanner().build(det);
+
+      // replays <= 0, blockSize <= 0, maxHoldBars <= 0 -> MonteCarloException
+      expect(
+        () => const MonteCarloSimulator(replays: 100, seed: 1).simulate(plan, bars, overrideReplays: 0),
+        throwsA(isA<MonteCarloException>()),
+      );
+      expect(
+        () => const MonteCarloSimulator(blockSize: 0).simulate(plan, bars),
+        throwsA(isA<MonteCarloException>()),
+      );
+      final zeroHoldPlan = ExitPlan(
+        instrument: plan.instrument,
+        interval: plan.interval,
+        primarySetup: plan.primarySetup,
+        entryPrice: plan.entryPrice,
+        entryZoneLow: plan.entryZoneLow,
+        entryZoneHigh: plan.entryZoneHigh,
+        stop: plan.stop,
+        stopRule: plan.stopRule,
+        stopLabel: plan.stopLabel,
+        stopDistancePct: plan.stopDistancePct,
+        target1: plan.target1,
+        target1R: plan.target1R,
+        target2: plan.target2,
+        target2R: plan.target2R,
+        breakevenTrigger: plan.breakevenTrigger,
+        rewardRisk: plan.rewardRisk,
+        maxHoldBars: 0,
+        maxHoldDuration: Duration.zero,
+        invalidationRule: plan.invalidationRule,
+      );
+      expect(
+        () => const MonteCarloSimulator(replays: 50).simulate(zeroHoldPlan, bars),
+        throwsA(isA<MonteCarloException>()),
+      );
+
+      // n = 1 ve n = 4 küçük örneklemde sonlu yüzdelikler ve güven aralığı
+      final mcOne = const MonteCarloSimulator(replays: 1, seed: 7).simulate(plan, bars);
+      expect(mcOne.avgR.isFinite, isTrue);
+      expect(mcOne.avgRConfidenceLow, mcOne.avgR);
+      expect(mcOne.avgRConfidenceHigh, mcOne.avgR);
+      expect(mcOne.p5Close, mcOne.medianClose);
+      expect(mcOne.medianClose, mcOne.p95Close);
+
+      final mcFour = const MonteCarloSimulator(replays: 4, seed: 7).simulate(plan, bars);
+      expect(mcFour.p5Close, lessThanOrEqualTo(mcFour.medianClose));
+      expect(mcFour.medianClose, lessThanOrEqualTo(mcFour.p95Close));
+
+      // Geçmişteki bozuk/negatif/NaN mumlar oran havuzundan atlanır
+      final noisyBars = [
+        ...bars.sublist(0, 20),
+        Candle(
+          openTimeMs: bars[20].openTimeMs,
+          open: double.nan,
+          high: 110,
+          low: 90,
+          close: 100,
+          volume: 10,
+          quoteVolume: 1000,
+        ),
+        Candle(
+          openTimeMs: bars[21].openTimeMs,
+          open: 100,
+          high: 95, // high < low
+          low: 105,
+          close: 100,
+          volume: 10,
+          quoteVolume: 1000,
+        ),
+        ...bars.sublist(22),
+      ];
+      final mcNoisy = const MonteCarloSimulator(replays: 200, seed: 7).simulate(plan, noisyBars);
+      expect(mcNoisy.avgR.isFinite, isTrue);
+      expect(mcNoisy.p5Close, greaterThan(0));
+
+      // Indicators NaN ve sıfır lookback korumaları
+      expect(Indicators.vwap(bars, lookback: 0), 0.0);
+      expect(Indicators.wilderRsi([100.0, 101.0, double.nan, 102.0], period: 2), isNull);
+      expect(Indicators.sma([100.0, double.infinity, 102.0], 2), isNull);
+      expect(Indicators.emaSeries([100.0, double.nan, 102.0], 2), isEmpty);
+      expect(Indicators.realizedVolatility(bars, period: 20, barsPerYear: 0), isNull);
+
+      // Örneklem standart sapması (n - 1) doğrulaması: getiriler [+10%, -10%] -> örneklem std = sqrt(200)
+      final stdBars = [
+        Candle(openTimeMs: 0, open: 100, high: 100, low: 100, close: 100, volume: 1, quoteVolume: 100),
+        Candle(openTimeMs: 1, open: 100, high: 110, low: 100, close: 110, volume: 1, quoteVolume: 110),
+        Candle(openTimeMs: 2, open: 110, high: 110, low: 99, close: 99, volume: 1, quoteVolume: 99),
+      ];
+      final rv = Indicators.realizedVolatility(stdBars, period: 2, barsPerYear: 100)!;
+      expect(rv.barStdPct, closeTo(14.1421356237, 1e-6));
+      expect(rv.annualizedPct, closeTo(141.421356237, 1e-5));
+    });
+
+    test('wilderRsiPair ve sma(end) ayrı çağrılarla birebir aynı sonucu ve NaN korumalarını verir', () {
+      final bars = buildBullSeries(sol, BarInterval.h1, count: 45);
+      final closes = [for (final b in bars) b.close];
+
+      final pair = Indicators.wilderRsiPair(closes, period: 14);
+      expect(pair.current, closeTo(Indicators.wilderRsi(closes, period: 14)!, 1e-12));
+      expect(pair.previous, closeTo(Indicators.wilderRsi(closes.sublist(0, closes.length - 1), period: 14)!, 1e-12));
+
+      // Tam period + 1 uzunlukta previous null, current sonlu
+      final exact = closes.sublist(0, 15);
+      final exactPair = Indicators.wilderRsiPair(exact, period: 14);
+      expect(exactPair.current, closeTo(Indicators.wilderRsi(exact, period: 14)!, 1e-12));
+      expect(exactPair.previous, isNull);
+
+      // Yalnız son eleman NaN ise current null, previous yine sonlu
+      final tailNan = [...closes.sublist(0, 20), double.nan];
+      final tailNanPair = Indicators.wilderRsiPair(tailNan, period: 14);
+      expect(tailNanPair.current, isNull);
+      expect(tailNanPair.previous, closeTo(Indicators.wilderRsi(closes.sublist(0, 20), period: 14)!, 1e-12));
+
+      // Ara eleman NaN ise ikisi de null
+      final midNan = [...closes.sublist(0, 10), double.nan, ...closes.sublist(11, 22)];
+      final midNanPair = Indicators.wilderRsiPair(midNan, period: 14);
+      expect(midNanPair.current, isNull);
+      expect(midNanPair.previous, isNull);
+
+      // sma(end) kontrolü
+      expect(
+        Indicators.sma(closes, 20, end: closes.length - 1),
+        closeTo(Indicators.sma(closes.sublist(0, closes.length - 1), 20)!, 1e-12),
+      );
+      expect(Indicators.sma(closes, 20, end: 19), isNull);
+    });
   });
 }

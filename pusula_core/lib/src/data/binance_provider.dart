@@ -33,6 +33,9 @@ class BinanceProvider implements MarketDataProvider {
     if (!supports(instrument, interval)) {
       throw ProviderException(id, 'desteklenmeyen varlık: ${instrument.id}');
     }
+    if (!isValidProviderSymbol(instrument.symbol)) {
+      throw ProviderException(id, 'geçersiz sembol');
+    }
     final lim = limit.clamp(1, 999) + 1; // +1: kapanmamış mum
     Object? lastErr;
     for (final host in spotHosts) {
@@ -65,15 +68,31 @@ class BinanceProvider implements MarketDataProvider {
     Candle? forming;
     for (final row in decoded) {
       if (row is! List || row.length < 11) continue;
+      final open = double.parse('${row[1]}');
+      final high = double.parse('${row[2]}');
+      final low = double.parse('${row[3]}');
+      final close = double.parse('${row[4]}');
+      final volume = double.parse('${row[5]}');
+      final quoteVolume = double.parse('${row[7]}');
+      final takerBuyQuote = double.parse('${row[10]}');
+      if (!open.isFinite ||
+          !high.isFinite ||
+          !low.isFinite ||
+          !close.isFinite ||
+          !volume.isFinite ||
+          !quoteVolume.isFinite ||
+          !takerBuyQuote.isFinite) {
+        throw const FormatException('geçersiz sayısal değer');
+      }
       final c = Candle(
         openTimeMs: (row[0] as num).toInt(),
-        open: double.parse('${row[1]}'),
-        high: double.parse('${row[2]}'),
-        low: double.parse('${row[3]}'),
-        close: double.parse('${row[4]}'),
-        volume: double.parse('${row[5]}'),
-        quoteVolume: double.parse('${row[7]}'),
-        takerBuyQuote: double.parse('${row[10]}'),
+        open: open,
+        high: high,
+        low: low,
+        close: close,
+        volume: volume,
+        quoteVolume: quoteVolume,
+        takerBuyQuote: takerBuyQuote,
       );
       final closeMs = (row[6] as num).toInt();
       if (closeMs <= nowMs) {

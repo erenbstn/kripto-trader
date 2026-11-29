@@ -105,6 +105,12 @@ class ExitPlanner {
     double? previousDayClose,
   }) {
     final ins = detection.instrument;
+    if (!detection.lastClose.isFinite || detection.lastClose <= 0) {
+      throw ExitPlanException('Geçersiz giriş fiyatı: ${detection.lastClose}');
+    }
+    if (!target1R.isFinite || target1R <= 0 || !target2R.isFinite || target2R < target1R || !breakevenAtR.isFinite || breakevenAtR <= 0) {
+      throw const ExitPlanException('Geçersiz hedef R çarpanı');
+    }
     final entry = _smartRound(detection.lastClose, ins);
     if (entry <= 0) {
       throw ExitPlanException('Geçersiz giriş fiyatı: $entry');
@@ -112,7 +118,8 @@ class ExitPlanner {
 
     final orHigh = detection.openingRangeHigh;
     final orLow = detection.openingRangeLow;
-    final atr = detection.atr14 > 0 ? detection.atr14 : entry * 0.008;
+    final hasValidOr = orHigh.isFinite && orLow.isFinite && orLow > 0 && orHigh >= orLow;
+    final atr = (detection.atr14.isFinite && detection.atr14 > 0) ? detection.atr14 : entry * 0.008;
 
     late double rawStop;
     late String chosenRule;
@@ -122,14 +129,14 @@ class ExitPlanner {
     final minPct = ins.market == Market.bist ? 0.008 : 0.0035;
 
     if (stopRule == 'auto') {
-      final orMid = (orHigh + orLow) / 2.0;
-      final distMidPct = (entry - orMid) / entry;
-      final distLowPct = (entry - orLow) / entry;
-      if (distMidPct >= minPct && distMidPct <= maxPct) {
+      final orMid = hasValidOr ? (orHigh + orLow) / 2.0 : 0.0;
+      final distMidPct = hasValidOr ? (entry - orMid) / entry : -1.0;
+      final distLowPct = hasValidOr ? (entry - orLow) / entry : -1.0;
+      if (hasValidOr && distMidPct >= minPct && distMidPct <= maxPct) {
         rawStop = orMid;
         chosenRule = 'or_mid';
         stopLabel = 'Açılış Aralığı Orta Noktası (OR-Mid)';
-      } else if (distLowPct >= minPct && distLowPct <= maxPct * 1.15) {
+      } else if (hasValidOr && distLowPct >= minPct && distLowPct <= maxPct * 1.15) {
         rawStop = orLow;
         chosenRule = 'or_low';
         stopLabel = 'Açılış Aralığı Dip Seviyesi (OR-Low)';
@@ -140,11 +147,11 @@ class ExitPlanner {
         chosenRule = 'atr';
         stopLabel = '1.8x ATR(14) Oynaklık Stopu';
       }
-    } else if (stopRule == 'or_mid') {
+    } else if (stopRule == 'or_mid' && hasValidOr) {
       rawStop = (orHigh + orLow) / 2.0;
       chosenRule = 'or_mid';
       stopLabel = 'Açılış Aralığı Orta Noktası (OR-Mid)';
-    } else if (stopRule == 'or_low') {
+    } else if (stopRule == 'or_low' && hasValidOr) {
       rawStop = orLow;
       chosenRule = 'or_low';
       stopLabel = 'Açılış Aralığı Dip Seviyesi (OR-Low)';
@@ -165,8 +172,8 @@ class ExitPlanner {
     if (ins.market == Market.bist && stopPrice >= entry) {
       stopPrice = BistRules.roundToTick(entry - BistRules.tickSize(entry) * 2);
     }
-    if (stopPrice >= entry) {
-      throw ExitPlanException('Stop fiyatı ($stopPrice) giriş fiyatının ($entry) altında olmalı');
+    if (stopPrice <= 0 || stopPrice >= entry) {
+      throw ExitPlanException('Stop fiyatı ($stopPrice) giriş fiyatının ($entry) altında ve sıfırdan büyük olmalı');
     }
 
     final riskPerUnit = entry - stopPrice;
@@ -183,6 +190,9 @@ class ExitPlanner {
       if (t1 <= entry) t1 = BistRules.roundToTick(entry + BistRules.tickSize(entry));
       if (t2 <= t1) t2 = BistRules.roundToTick(t1 + BistRules.tickSize(t1));
       if (be <= entry) be = t1;
+    }
+    if (t1 <= entry || t2 <= entry || t2 < t1) {
+      throw ExitPlanException('Hedef seviyeleri ($t1 / $t2) giriş fiyatının ($entry) üzerinde olmalı');
     }
 
     final rr = double.parse(((t2 - entry) / riskPerUnit).toStringAsFixed(2));
@@ -210,7 +220,9 @@ class ExitPlanner {
 
     String? limitWarning;
     if (ins.market == Market.bist) {
-      final refClose = previousDayClose ?? entry;
+      final refClose = (previousDayClose != null && previousDayClose.isFinite && previousDayClose > 0)
+          ? previousDayClose
+          : entry;
       if (BistRules.isAtLimit(entry, refClose, tolerancePct: 1.0)) {
         limitWarning =
             'Fiyat günlük ±%${BistRules.dailyLimitPct.toStringAsFixed(0)} tavan/taban sınırına yakın; emir/stop kayması riski yüksek.';

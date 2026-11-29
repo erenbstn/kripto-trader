@@ -22,12 +22,25 @@ Her emri Paper Broker'a ulaşmadan önce 16 katı kurala göre denetler:
 import datetime
 import hashlib
 import json
+import math
 import os
 
 FINGERPRINT_FIELDS = (
     "symbol", "side", "qty", "type", "time_in_force",
     "order_class", "take_profit_limit_price", "stop_loss_stop_price"
 )
+
+
+def _safe_float(val, default=0.0):
+    if val is None:
+        return default, True
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default, False
+    if not math.isfinite(num):
+        return default, False
+    return num, True
 
 
 def order_fingerprint(order: dict) -> str:
@@ -54,16 +67,34 @@ def check_order_risk(
 
     sym = str(order.get("symbol") or "").strip().upper()
     side = str(order.get("side") or "").strip().lower()
-    qty = float(order.get("qty_num") or order.get("qty") or 0.0)
-    notional = float(order.get("notional_usd") or 0.0)
-    total_cost = float(order.get("total_cost_usd") or notional)
-    plan = order.get("plan") or {}
+    raw_qty_str = order.get("qty")
+    raw_qty_num = order.get("qty_num")
+    qty, ok_qty = _safe_float(raw_qty_num if raw_qty_num is not None else raw_qty_str, 0.0)
+    raw_notional, ok_notional = _safe_float(order.get("notional_usd"), 0.0)
+    raw_total_cost, ok_total_cost = _safe_float(
+        order.get("total_cost_usd") if order.get("total_cost_usd") is not None else raw_notional, 0.0
+    )
+    plan = order.get("plan") if isinstance(order.get("plan"), dict) else {}
 
-    stop = float(order.get("stop_loss_stop_price") or plan.get("stop") or 0.0)
-    target = float(order.get("take_profit_limit_price") or plan.get("target") or 0.0)
-    entry = float(plan.get("entry") or 0.0)
-    max_loss = float(plan.get("max_loss") or 0.0)
-    rr = float(plan.get("reward_risk") or 0.0)
+    stop, ok_stop = _safe_float(order.get("stop_loss_stop_price") if order.get("stop_loss_stop_price") is not None else plan.get("stop"), 0.0)
+    target, ok_target = _safe_float(order.get("take_profit_limit_price") if order.get("take_profit_limit_price") is not None else plan.get("target"), 0.0)
+    entry, ok_entry = _safe_float(plan.get("entry"), 0.0)
+    plan_max_loss, ok_ml = _safe_float(plan.get("max_loss"), 0.0)
+    plan_rr, ok_rr = _safe_float(plan.get("reward_risk"), 0.0)
+
+    if not all((ok_qty, ok_notional, ok_total_cost, ok_stop, ok_target, ok_entry, ok_ml, ok_rr)):
+        reasons.append("format: Sayısal emir/plan alanları geçersiz veya sonlu değil (NaN/Inf)")
+
+    computed_notional = round(qty * entry, 2) if (qty > 0 and entry > 0) else 0.0
+    notional = max(raw_notional, computed_notional)
+    total_cost = max(raw_total_cost, notional)
+    raw_stop_loss = qty * max(0.0, entry - stop) if (qty > 0 and entry > 0 and stop > 0) else 0.0
+    max_loss = max(plan_max_loss, raw_stop_loss)
+    if entry > 0 and stop > 0 and stop < entry and target > entry:
+        gross_rr = (target - entry) / (entry - stop)
+        rr = min(plan_rr, gross_rr) if plan_rr > 0 else 0.0
+    else:
+        rr = 0.0
 
     # 1. Format
     if not sym or not sym.endswith("USDT"):
@@ -72,6 +103,13 @@ def check_order_risk(
         reasons.append(f"format: Sadece spot/long (buy) işlemlere izin veriliyor ({side})")
     if qty <= 0 or notional <= 0:
         reasons.append("format: Emir miktarı ve tutarı sıfırdan büyük olmalı")
+    if raw_qty_str is not None and raw_qty_num is not None:
+        q_str_val, ok_qstr = _safe_float(raw_qty_str, -1.0)
+        q_num_val, ok_qnum = _safe_float(raw_qty_num, -1.0)
+        if not ok_qstr or not ok_qnum:
+            reasons.append("format: Emir miktarı sayısal değil")
+        elif abs(q_str_val - q_num_val) > 1e-9:
+            reasons.append("format: Emir miktar alanları (qty ve qty_num) tutarsız")
 
     # 2. Yasaklı Liste ve Katı İzinli (Whitelist) 10 Kripto Kontrolü
     blocked = {str(b).upper() for b in (config.get("blocked") or [])}
@@ -87,15 +125,15 @@ def check_order_risk(
             reasons.append(f"whitelist: {sym} izin verilen 10 kripto listenizde değil! İşlem reddedildi.")
 
     # 3. Haber Veto
-    if news_report and news_report.get("veto"):
-        reasons.append(f"news_veto: {news_report.get('veto_reason')}")
+    if news_report is not None and news_report.get("veto"):
+        reasons.append(f"news_veto: {news_report.get('veto_reason') or 'Kritik haber vetosu'}")
 
     # 4. Balina / Funding Veto
-    if whale_report and whale_report.get("veto"):
-        reasons.append(f"whale_veto: {whale_report.get('veto_reason')}")
+    if whale_report is not None and whale_report.get("veto"):
+        reasons.append(f"whale_veto: {whale_report.get('veto_reason') or 'Balina/fonlama vetosu'}")
 
-    # 5. TimeMachine Onayı
-    if timemachine_report and not timemachine_report.get("approved", False):
+    # 5. TimeMachine Onayı (boş sözlük dahil fail-closed)
+    if timemachine_report is not None and not timemachine_report.get("approved", False):
         reasons.append(f"timemachine: Simülasyon onaylamadı -> {timemachine_report.get('verdict')}")
 
     # 6. Emir Boyutu
@@ -125,11 +163,15 @@ def check_order_risk(
             f"position: Pozisyon büyüklüğü (${notional:.2f}), kasanın %{max_pos_pct:g} sınırını (${max_pos_usd:.2f}) aşıyor"
         )
 
-    # 9. Stop-Loss Zorunluluğu
+    # 9. Stop-Loss ve Hedef Yönü Zorunluluğu
+    if entry <= 0:
+        reasons.append(f"format: Giriş fiyatı ({entry}) sıfırdan büyük olmalı")
     if config.get("require_stop", True) and stop <= 0:
         reasons.append("stop: Stop-Loss seviyesi zorunludur")
-    elif stop >= entry:
+    elif entry > 0 and stop >= entry:
         reasons.append(f"stop: Stop seviyesi ({stop}) giriş fiyatının ({entry}) altında olmalı")
+    if entry > 0 and target <= entry:
+        reasons.append(f"target: Hedef seviyesi ({target}) giriş fiyatının ({entry}) üzerinde olmalı")
 
     # 10. İşlem Başı Maksimum Zarar ($50)
     max_loss_cap = float(config.get("max_loss_per_trade_usd", 50.0))
@@ -168,13 +210,24 @@ def check_order_risk(
     if opened_today_count >= max_trades_day:
         reasons.append(f"trades: Bugün maksimum işlem sayısına ({opened_today_count}/{max_trades_day}) ulaşıldı")
 
-    # 14 & 15. Maksimum Açık Pozisyon ve Mükerrer Coin Kontrolü
+    # 14 & 15. Maksimum Açık Pozisyon, Mükerrer Coin ve Aynı Mum (Idempotency) Kontrolü
     max_open = int(config.get("max_open_positions", 3))
     if len(open_positions) >= max_open:
         reasons.append(f"open_positions: Aynı anda maksimum açık pozisyon sayısı ({len(open_positions)}/{max_open}) dolu")
 
-    if any(p.get("symbol") == sym for p in open_positions):
+    if any(str(p.get("symbol") or "").strip().upper() == sym for p in open_positions):
         reasons.append(f"duplicate: {sym} için zaten açık bir pozisyon bulunuyor")
+
+    bar_start = plan.get("bar_start")
+    plan_iv = plan.get("interval")
+    if bar_start:
+        all_existing = list(open_positions) + list((portfolio.get("closed_trades") or []) if portfolio else [])
+        for existing in all_existing:
+            if str(existing.get("symbol") or "").strip().upper() == sym and existing.get("entry_bar_start") == bar_start:
+                ex_iv = existing.get("interval")
+                if plan_iv is None or ex_iv is None or ex_iv == plan_iv:
+                    reasons.append(f"duplicate_bar: {sym} için {bar_start} kapanış mumunda zaten işlem açıldı")
+                    break
 
     fp = order_fingerprint(order)
     verdict = "BLOCK" if reasons else "PASS"

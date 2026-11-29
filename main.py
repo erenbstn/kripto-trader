@@ -29,7 +29,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from agents.market_data import fetch_klines, normalize_symbol
+from agents.market_data import fetch_klines, normalize_symbol, MarketDataError
 from agents.scanner_agent import scan_market, analyze_symbol_setups, SETUP_LABELS
 from agents.news_agent import check_symbol_news
 from agents.whale_agent import analyze_whale_and_orderbook
@@ -39,11 +39,12 @@ from agents.timemachine_agent import run_timemachine, TimeMachineError
 from agents.budget_agent import size_position, BudgetError
 from agents.risk_agent import check_order_risk
 from agents.broker_agent import (
+    BrokerError,
     load_portfolio,
     reset_portfolio,
     execute_paper_buy,
 )
-from agents.alerts_agent import monitor_open_positions
+from agents.alerts_agent import monitor_open_positions, _parse_utc_timestamp
 from agents.notifier import (
     LocalNotifier,
     format_trade_opened,
@@ -91,6 +92,34 @@ class MultiAgentOrchestrator:
         allowed = {normalize_symbol(w) for w in (self.config.get("watchlist_symbols") or [])}
         return (not allowed) or (ns in allowed)
 
+    def _duplicate_or_cooldown_block(self, sym: str, interval: str, bar_time: str, pf: dict):
+        """Aynı kapanmış mumda mükerrer girişi ve stop sonrası intikam işlemini (cooldown) engeller."""
+        if bar_time:
+            all_records = list(pf.get("positions") or []) + list(pf.get("closed_trades") or [])
+            for rec in all_records:
+                if rec.get("symbol") == sym and rec.get("entry_bar_start") == bar_time:
+                    rec_iv = rec.get("interval")
+                    if rec_iv is None or rec_iv == interval:
+                        return "duplicate", f"{sym} için {bar_time} kapanış mumunda zaten sinyal işlendi"
+
+        cooldown_min = int(self.config.get("stop_cooldown_minutes", 30))
+        if cooldown_min > 0:
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            for tr in reversed(pf.get("closed_trades") or []):
+                if tr.get("symbol") != sym:
+                    continue
+                reason = str(tr.get("exit_reason") or "")
+                if "STOP_LOSS" not in reason:
+                    continue
+                closed_dt = _parse_utc_timestamp(tr.get("closed_at"))
+                if closed_dt is not None:
+                    elapsed = (now_utc - closed_dt).total_seconds() / 60.0
+                    if 0 <= elapsed < cooldown_min:
+                        rem = int(cooldown_min - elapsed) + 1
+                        return "cooldown", f"{sym} son stop sonrası bekleme süresinde (~{rem} dk kaldı)"
+                break
+        return None
+
     def evaluate_candidate_pipeline(self, hit: dict, pf: dict, execute_if_pass: bool = True) -> dict:
         """Tek bir aday coin için 11 ajanlı karar hunisini (News -> Whale -> Entry -> Exit -> TimeMachine -> Budget -> Risk -> Broker) çalıştırır."""
         sym = normalize_symbol(hit["symbol"])
@@ -99,23 +128,57 @@ class MultiAgentOrchestrator:
         interval = self.config.get("interval", "5m")
         or_minutes = int(self.config.get("or_minutes", 15))
 
-        kdata = fetch_klines(sym, interval=interval, limit=600)
+        if execute_if_pass:
+            block = self._duplicate_or_cooldown_block(sym, interval, hit.get("bar_time"), pf)
+            if block is not None:
+                stage, reason = block
+                return {"symbol": sym, "stage": stage, "status": "blocked", "reason": reason}
+
+        try:
+            kdata = fetch_klines(sym, interval=interval, limit=600)
+        except (MarketDataError, Exception) as exc:
+            self.log(f"⚠️ [DATA ERROR] {sym}: {exc}")
+            return {"symbol": sym, "stage": "data", "status": "error", "reason": str(exc)}
+
         bars = kdata["bars"]
         forming = kdata["forming"]
         live_price = kdata["last_price"]
 
-        # 2. Ajan: News & Sentiment
-        news_doc = check_symbol_news(sym, fetch_live=True)
-        if news_doc["veto"]:
+        # 2. Ajan: News & Sentiment (kısmi hata durumunda nötr düşüş, risk kapısı atlanmaz)
+        try:
+            news_doc = check_symbol_news(sym, fetch_live=True)
+        except Exception as exc:
+            self.log(f"⚠️ [NEWS DEGRADED] {sym}: {exc}")
+            news_doc = {
+                "symbol": sym,
+                "fear_greed": {"value": 50, "classification": "Neutral"},
+                "veto": False,
+                "veto_reason": "",
+                "degraded": True,
+            }
+        if news_doc.get("veto"):
             msg = f"⛔ [NEWS VETO] {sym}: {news_doc['veto_reason']}"
             self.log(msg)
             if (self.config.get("notifications") or {}).get("notify_on_veto"):
                 self.notify(f"⛔ <b>HABER VETO ({sym})</b>\n{news_doc['veto_reason']}")
             return {"symbol": sym, "stage": "news", "status": "veto", "reason": news_doc["veto_reason"]}
 
-        # 3. Ajan: Whale & Derivatives
-        whale_doc = analyze_whale_and_orderbook(sym, bars=bars)
-        if whale_doc["veto"]:
+        # 3. Ajan: Whale & Derivatives (kısmi hata durumunda nötr düşüş)
+        try:
+            whale_doc = analyze_whale_and_orderbook(sym, bars=bars)
+        except Exception as exc:
+            self.log(f"⚠️ [WHALE DEGRADED] {sym}: {exc}")
+            whale_doc = {
+                "symbol": sym,
+                "taker_buy_pct": 50.0,
+                "whale_flow_label": "Dengeli (Veri Yok)",
+                "orderbook_bid_ask_ratio": 1.0,
+                "funding_rate_pct": 0.01,
+                "veto": False,
+                "veto_reason": "",
+                "degraded": True,
+            }
+        if whale_doc.get("veto"):
             msg = f"⛔ [WHALE VETO] {sym}: {whale_doc['veto_reason']}"
             self.log(msg)
             return {"symbol": sym, "stage": "whale", "status": "veto", "reason": whale_doc["veto_reason"]}
@@ -215,14 +278,18 @@ class MultiAgentOrchestrator:
             }
 
         # 9. Ajan: Autonomous Paper Broker (Sanal İşlemi Aç)
-        exec_res = execute_paper_buy(
-            order=order,
-            risk_doc=risk_doc,
-            config=self.config,
-            timemachine_doc=tm_doc,
-            portfolio_path=self.portfolio_path,
-            log_path=self.log_path,
-        )
+        try:
+            exec_res = execute_paper_buy(
+                order=order,
+                risk_doc=risk_doc,
+                config=self.config,
+                timemachine_doc=tm_doc,
+                portfolio_path=self.portfolio_path,
+                log_path=self.log_path,
+            )
+        except BrokerError as exc:
+            self.log(f"⚠️ [BROKER REJECT] {sym}: {exc}")
+            return {"symbol": sym, "stage": "broker", "status": "rejected", "reason": str(exc)}
         pos = exec_res["position"]
         updated_pf = exec_res["portfolio"]
         self.log(
@@ -294,7 +361,11 @@ class MultiAgentOrchestrator:
             if hit["symbol"] in open_syms:
                 continue
 
-            res = self.evaluate_candidate_pipeline(hit, pf, execute_if_pass=True)
+            try:
+                res = self.evaluate_candidate_pipeline(hit, pf, execute_if_pass=True)
+            except Exception as exc:
+                self.log(f"⚠️ [PIPELINE ERROR] {hit.get('symbol')}: {exc}")
+                res = {"symbol": hit.get("symbol"), "stage": "pipeline", "status": "error", "reason": str(exc)}
             evaluated.append(res)
             if res.get("status") == "opened":
                 opened.append(res["position"])

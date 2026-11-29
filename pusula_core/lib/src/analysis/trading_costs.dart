@@ -39,10 +39,12 @@ class TradingCosts {
   ///
   /// Net R:R = (brüt R − maliyetR) / (1 + maliyetR): kazançtan maliyet düşer, kayba maliyet eklenir.
   CostImpact impact(ExitPlan plan) {
-    final cost = roundTripPct(plan.instrument.market);
-    final stopPct = plan.stopDistancePct > 0 ? plan.stopDistancePct : 0.01;
+    final rawCost = roundTripPct(plan.instrument.market);
+    final cost = rawCost.isFinite && rawCost > 0 ? rawCost : 0.0;
+    final stopPct = (plan.stopDistancePct.isFinite && plan.stopDistancePct > 0) ? plan.stopDistancePct : 0.01;
+    final grossRr = plan.rewardRisk.isFinite ? plan.rewardRisk : 0.0;
     final costR = cost / stopPct;
-    final net = (plan.rewardRisk - costR) / (1.0 + costR);
+    final net = (grossRr - costR) / (1.0 + costR);
     return CostImpact(
       roundTripCostPct: cost,
       costShareOfRisk: double.parse(costR.toStringAsFixed(3)),

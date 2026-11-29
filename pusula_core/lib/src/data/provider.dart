@@ -1,6 +1,11 @@
 import '../model/candle.dart';
 import '../model/market.dart';
 
+final RegExp _safeSymbolRx = RegExp(r'^[A-Za-z0-9._-]{1,24}$');
+
+/// Sağlayıcı URL yoluna veya sorgusuna girecek sembolün güvenli karakterlerden oluştuğunu doğrular.
+bool isValidProviderSymbol(String symbol) => _safeSymbolRx.hasMatch(symbol) && !symbol.contains('..');
+
 /// Piyasa verisi sağlayıcısı. Her sağlayıcı anahtarsız, herkese açık uçları kullanır.
 abstract class MarketDataProvider {
   /// Kısa kimlik: `binance`, `yahoo`, `isyatirim`.

@@ -120,6 +120,43 @@ void main() {
       expect(wAggr, closeTo(wBull * 1.4, 0.05));
       expect(wAggr, lessThanOrEqualTo(25.0));
     });
+
+    test('geçersiz fiyatlı adayları eler ve sıfır/negatif bütçede NaN üretmez', () {
+      final bad = [
+        makeCandidate(const Instrument.crypto('BTCUSDT'), conf: 90, entry: 0.0, stop: -1.0),
+        makeCandidate(const Instrument.crypto('SOLUSDT'), conf: 90, entry: 100.0, stop: 0.0),
+      ];
+      final resBad = allocator.allocate(bad, totalBudget: 100000);
+      expect(resBad.hasRecommendations, isFalse);
+      expect(resBad.cashWeightPct, 100.0);
+
+      final zeroBudget = allocator.allocate(
+        [makeCandidate(const Instrument.bist('THYAO'), conf: 80, entry: 100, stop: 95)],
+        totalBudget: -50.0,
+      );
+      expect(zeroBudget.totalBudget, 0.0);
+      expect(zeroBudget.cashAmount, 0.0);
+      expect(zeroBudget.recommendations.single.allocatedAmount, 0.0);
+    });
+
+    test('yuvarlama sonrası bile kripto toplam (%40) ve açık risk (%6) sınırlarını milimetrik korur', () {
+      // 3 kripto adayı, çok dar stoplu (%0.25) -> 40 / 3 = 13.3333...
+      final candidates = [
+        makeCandidate(const Instrument.crypto('BTCUSDT'), conf: 90, entry: 100, stop: 99.75),
+        makeCandidate(const Instrument.crypto('ETHUSDT'), conf: 90, entry: 100, stop: 99.75),
+        makeCandidate(const Instrument.crypto('SOLUSDT'), conf: 90, entry: 100, stop: 99.75),
+        makeCandidate(const Instrument.bist('THYAO'), conf: 90, entry: 100, stop: 90.0),
+      ];
+      final res = allocator.allocate(candidates, appetite: RiskAppetite.balanced, totalBudget: 100000);
+      expect(res.cryptoTotalWeightPct, lessThanOrEqualTo(RiskAppetite.balanced.maxCryptoTotalPct));
+      expect(res.totalOpenRiskPct, lessThanOrEqualTo(RiskAppetite.balanced.maxTotalRiskPct));
+      expect(res.investedWeightPct, lessThanOrEqualTo(RiskAppetite.balanced.maxInvestedPct));
+      for (final r in res.recommendations) {
+        if (r.instrument.market == Market.bist) {
+          expect(r.estimatedLots, greaterThanOrEqualTo(0));
+        }
+      }
+    });
   });
 
   group('WeeklyReportGenerator (Pazar günü raporu, boş günlük ve arşiv)', () {
@@ -228,6 +265,47 @@ void main() {
       final restored = WeeklyReport.fromJson(jsonDecode(jsonEncode(report.toJson())) as Map<String, Object?>);
       expect(restored.id, report.id);
       expect(restored.lastWeekReview.weightedPortfolioReturnPct, report.lastWeekReview.weightedPortfolioReturnPct);
+    });
+
+    test('performanceCurveFrom ve WeeklyReportGenerator NaN anlık fiyat/getirilerde bozulmaz', () async {
+      final prevTime = t0.subtract(const Duration(days: 4));
+      await journal.save(makeCandidate(
+        const Instrument.crypto('SOLUSDT'),
+        isWeekly: true,
+        allocatedWeightPct: 10.0,
+        status: SignalStatus.open,
+        createdAt: prevTime,
+      ));
+
+      // NaN anlık fiyat verildiğinde güvenli fallback kullanılmalı
+      final report = await generator.generate(
+        newCandidates: const [],
+        currentPrices: {const Instrument.crypto('SOLUSDT'): double.nan},
+      );
+      expect(report.lastWeekReview.hasData, isTrue);
+      expect(report.lastWeekReview.weightedPortfolioReturnPct.isFinite, isTrue);
+
+      final nanReport = WeeklyReport(
+        id: 'bad_nan',
+        weekStart: t0,
+        weekEnd: t0,
+        generatedAt: t0.add(const Duration(days: 7)),
+        lastWeekReview: const LastWeekReview(
+          hasData: true,
+          emptyMessage: '',
+          outcomes: [],
+          weightedPortfolioReturnPct: double.nan,
+          targetsHit: [],
+          stopsHit: [],
+          winRatePct: 0.0,
+          lessonsLearned: [],
+        ),
+        shortTermReport: report.shortTermReport,
+        newAllocation: report.newAllocation,
+      );
+      final curve = performanceCurveFrom([report, nanReport]);
+      expect(curve.length, 1);
+      expect(curve.single.cumulativeIndex.isFinite, isTrue);
     });
   });
 }

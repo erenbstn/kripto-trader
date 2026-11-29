@@ -1,13 +1,46 @@
+# Ortam ve sır dosyaları
 .env
 .env.*
+*.env
+.envrc
+
+# Python ve yerel veri/önbellek
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
 /data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
 *.stackdump
+
+# Dart / Flutter / derleme çıktıları
 build/
 .dart_tool/
+*.apk
+*.aab
+*.ipa
+*.idsig
+
+# İmza anahtarları, sertifikalar ve yerel makine yapılandırmaları
 *.keystore
 *.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.jceks
+*.bks
 key.properties
 github-secret-base64.txt
+github-secret-*.txt
 local.properties
+
+# İşletim sistemi dosyaları
+.DS_Store
+Thumbs.db

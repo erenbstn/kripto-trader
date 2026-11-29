@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../bist/bist_calendar.dart';
 import '../bist/bist_rules.dart';
@@ -131,58 +132,82 @@ class SetupScanner {
       final sessionStart = DateTime.utc(lastDt.year, lastDt.month, lastDt.day, sessionHour);
       final startMs = sessionStart.millisecondsSinceEpoch;
 
-      var sBars = [for (final b in closedBars) if (b.openTimeMs >= startMs) b];
-      if (sBars.length <= nOr) {
-        final prevMs = startMs - 4 * 3600 * 1000;
-        sBars = [for (final b in closedBars) if (b.openTimeMs >= prevMs) b];
+      OpeningRange? rangeFromThreshold(int thresholdMs) {
+        var count = 0;
+        var oh = 0.0;
+        var ol = 0.0;
+        for (var i = 0; i < closedBars.length; i++) {
+          final b = closedBars[i];
+          if (b.openTimeMs < thresholdMs) continue;
+          if (count == 0) {
+            oh = b.high;
+            ol = b.low;
+          } else if (count < nOr) {
+            if (b.high > oh) oh = b.high;
+            if (b.low < ol) ol = b.low;
+          }
+          count++;
+        }
+        if (count <= nOr) return null;
+        return OpeningRange(high: oh, low: ol, mid: (oh + ol) / 2.0, afterBarsCount: count - nOr);
       }
-      if (sBars.length <= nOr) {
-        final take = math.min(closedBars.length, 36);
-        sBars = closedBars.sublist(closedBars.length - take);
-      }
-      if (sBars.length <= nOr) return null;
-      final orSlice = sBars.sublist(0, nOr);
-      final afterSlice = sBars.sublist(nOr);
-      var oh = orSlice.first.high;
-      var ol = orSlice.first.low;
-      for (final b in orSlice) {
+
+      final curRange = rangeFromThreshold(startMs);
+      if (curRange != null) return curRange;
+
+      final prevRange = rangeFromThreshold(startMs - 4 * 3600 * 1000);
+      if (prevRange != null) return prevRange;
+
+      final take = math.min(closedBars.length, 36);
+      if (take <= nOr) return null;
+      final startIdx = closedBars.length - take;
+      var oh = closedBars[startIdx].high;
+      var ol = closedBars[startIdx].low;
+      for (var i = startIdx + 1; i < startIdx + nOr; i++) {
+        final b = closedBars[i];
         if (b.high > oh) oh = b.high;
         if (b.low < ol) ol = b.low;
       }
-      return OpeningRange(high: oh, low: ol, mid: (oh + ol) / 2.0, afterBarsCount: afterSlice.length);
+      return OpeningRange(high: oh, low: ol, mid: (oh + ol) / 2.0, afterBarsCount: take - nOr);
     }
 
     if (instrument.market == Market.bist && interval == BarInterval.h1) {
       // BIST saatlikte günün ilk saati (açılış mumu) OR kabul edilir.
       final lastTrt = BistCalendar.toTrt(closedBars.last.openTime);
-      final dayBars = [
-        for (final b in closedBars)
-          if (_sameTrtDay(BistCalendar.toTrt(b.openTime), lastTrt)) b,
-      ];
-      if (dayBars.length >= 2) {
-        final first = dayBars.first;
+      var firstDayBar = closedBars.last;
+      var dayCount = 0;
+      for (var i = closedBars.length - 1; i >= 0; i--) {
+        final b = closedBars[i];
+        if (_sameTrtDay(BistCalendar.toTrt(b.openTime), lastTrt)) {
+          firstDayBar = b;
+          dayCount++;
+        } else if (dayCount > 0) {
+          break;
+        }
+      }
+      if (dayCount >= 2) {
         return OpeningRange(
-          high: first.high,
-          low: first.low,
-          mid: (first.high + first.low) / 2.0,
-          afterBarsCount: dayBars.length - 1,
+          high: firstDayBar.high,
+          low: firstDayBar.low,
+          mid: (firstDayBar.high + firstDayBar.low) / 2.0,
+          afterBarsCount: dayCount - 1,
         );
       }
     }
 
     // 1h kripto veya 1d BIST için: son seans öncesi 3 mumluk baz aralık
-    final nOr = 3;
+    const nOr = 3;
     final look = math.min(closedBars.length, 10);
-    final slice = closedBars.sublist(closedBars.length - look);
-    if (slice.length <= nOr) return null;
-    final orSlice = slice.sublist(0, nOr);
-    var oh = orSlice.first.high;
-    var ol = orSlice.first.low;
-    for (final b in orSlice) {
+    if (look <= nOr) return null;
+    final startIdx = closedBars.length - look;
+    var oh = closedBars[startIdx].high;
+    var ol = closedBars[startIdx].low;
+    for (var i = startIdx + 1; i < startIdx + nOr; i++) {
+      final b = closedBars[i];
       if (b.high > oh) oh = b.high;
       if (b.low < ol) ol = b.low;
     }
-    return OpeningRange(high: oh, low: ol, mid: (oh + ol) / 2.0, afterBarsCount: slice.length - nOr);
+    return OpeningRange(high: oh, low: ol, mid: (oh + ol) / 2.0, afterBarsCount: look - nOr);
   }
 
   static bool _sameTrtDay(DateTime a, DateTime b) =>
@@ -200,35 +225,41 @@ class SetupScanner {
     if (!isSupportedInterval(ins.market, iv)) return null;
 
     final bars = series.closed;
-    if (bars.length < 30) return null;
+    final nBars = bars.length;
+    if (nBars < 30) return null;
 
-    final closes = [for (final b in bars) b.close];
-    final highs = [for (final b in bars) b.high];
-    final lows = [for (final b in bars) b.low];
-    final qvols = [for (final b in bars) b.quoteVolume];
-
-    final last = bars.last;
-    final prev = bars[bars.length - 2];
+    final last = bars[nBars - 1];
+    final prev = bars[nBars - 2];
     final cLast = last.close;
     final cPrev = prev.close;
+    if (!cLast.isFinite || cLast <= 0 || !cPrev.isFinite || cPrev <= 0) {
+      return null;
+    }
 
-    final rsiNow = Indicators.wilderRsi(closes, period: 14);
-    final rsiPrev = Indicators.wilderRsi(closes.sublist(0, closes.length - 1), period: 14);
-    final atr14 = Indicators.computeAtr(bars, period: 14);
+    final closes = Float64List(nBars);
+    for (var i = 0; i < nBars; i++) {
+      closes[i] = bars[i].close;
+    }
+
+    final rsiPair = Indicators.wilderRsiPair(closes, period: 14);
+    final rsiNow = rsiPair.current;
+    final rsiPrev = rsiPair.previous;
 
     // RSI > 82 aşırı şişmiş mumları filtrele
     if (rsiNow != null && rsiNow > 82.0) return null;
 
+    final atr14 = Indicators.computeAtr(bars, period: 14);
     final ma20Now = Indicators.sma(closes, 20)!;
-    final ma20Prev = Indicators.sma(closes.sublist(0, closes.length - 1), 20)!;
+    final ma20Prev = Indicators.sma(closes, 20, end: nBars - 1)!;
 
-    var hi20Close = closes[closes.length - 21];
-    var hi20High = highs[highs.length - 21];
+    var hi20Close = closes[nBars - 21];
+    var hi20High = bars[nBars - 21].high;
     var volSum20 = 0.0;
-    for (var i = bars.length - 21; i < bars.length - 1; i++) {
-      if (closes[i] > hi20Close) hi20Close = closes[i];
-      if (highs[i] > hi20High) hi20High = highs[i];
-      volSum20 += qvols[i];
+    for (var i = nBars - 21; i < nBars - 1; i++) {
+      final b = bars[i];
+      if (b.close > hi20Close) hi20Close = b.close;
+      if (b.high > hi20High) hi20High = b.high;
+      volSum20 += b.quoteVolume;
     }
     final avgVol20 = volSum20 > 0 ? volSum20 / 20.0 : 1.0;
     final volRatio = last.quoteVolume / avgVol20;
@@ -237,14 +268,15 @@ class SetupScanner {
 
     // Boğa Bayrağı (Bull Flag): 15 bar öncesinden 5 bar öncesine en az %1.8 yükseliş direği
     // + son 5 bar dar sıkışma (%2.2 altı) + son kapanmış mum yukarı kırılım
-    final poleBase = closes[closes.length - 16];
-    final poleTop = closes[closes.length - 6];
+    final poleBase = closes[nBars - 16];
+    final poleTop = closes[nBars - 6];
     final poleRun = poleBase > 0 ? (poleTop / poleBase) - 1.0 : 0.0;
-    var flagHigh = highs[highs.length - 6];
-    var flagLow = lows[lows.length - 6];
-    for (var i = bars.length - 6; i < bars.length - 1; i++) {
-      if (highs[i] > flagHigh) flagHigh = highs[i];
-      if (lows[i] < flagLow) flagLow = lows[i];
+    var flagHigh = bars[nBars - 6].high;
+    var flagLow = bars[nBars - 6].low;
+    for (var i = nBars - 6; i < nBars - 1; i++) {
+      final b = bars[i];
+      if (b.high > flagHigh) flagHigh = b.high;
+      if (b.low < flagLow) flagLow = b.low;
     }
     final flagRange = cLast > 0 ? (flagHigh - flagLow) / cLast : 1.0;
 
@@ -256,7 +288,7 @@ class SetupScanner {
     double? orLow = orbInfo?.low;
 
     // 1. ORB Kırılımı
-    if (orbInfo != null && orbInfo.high > orbInfo.low) {
+    if (orbInfo != null && orbInfo.high.isFinite && orbInfo.low.isFinite && orbInfo.low > 0 && orbInfo.high > orbInfo.low) {
       final oh = orbInfo.high;
       final pctOverOrb = (cLast / oh - 1.0) * 100.0;
       if (cLast > oh &&
@@ -317,10 +349,10 @@ class SetupScanner {
     if (filteredSetups.isEmpty) return null;
 
     if (orHigh == null || orLow == null || orHigh <= orLow) {
-      final refBars = bars.sublist(bars.length - 4, bars.length - 1);
-      var rh = refBars.first.high;
-      var rl = refBars.first.low;
-      for (final b in refBars) {
+      var rh = bars[nBars - 4].high;
+      var rl = bars[nBars - 4].low;
+      for (var i = nBars - 3; i < nBars - 1; i++) {
+        final b = bars[i];
         if (b.high > rh) rh = b.high;
         if (b.low < rl) rl = b.low;
       }
@@ -333,11 +365,11 @@ class SetupScanner {
 
     // Mum içi alıcı baskısı (son 5 kapanmış mum)
     var takerBuyRatio = 0.52;
-    final recent5 = bars.sublist(bars.length - 5);
     var totQv = 0.0;
     var buyQv = 0.0;
     var hasTaker = false;
-    for (final b in recent5) {
+    for (var i = nBars - 5; i < nBars; i++) {
+      final b = bars[i];
       totQv += b.quoteVolume;
       if (b.takerBuyQuote != null) {
         buyQv += b.takerBuyQuote!;
@@ -355,7 +387,7 @@ class SetupScanner {
     var trig = primaryLevel;
 
     if (ins.market == Market.bist) {
-      zoneLow = BistRules.roundToTick(zoneLow);
+      zoneLow = BistRules.roundToTick(math.max(BistRules.tickSize(cLast), zoneLow));
       zoneHigh = BistRules.roundToTick(zoneHigh);
       trig = BistRules.roundToTick(trig);
       if (zoneHigh <= zoneLow) {

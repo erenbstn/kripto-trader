@@ -345,7 +345,12 @@ class SignalOutcomeTracker {
     final now = (nowOverride ?? _clock()).toUtc();
     var cur = signal;
     final events = <SignalTransitionEvent>[];
-    final risk = cur.initialRiskPerUnit > 0 ? cur.initialRiskPerUnit : cur.entryPrice * 0.01;
+    if (!cur.entryPrice.isFinite || cur.entryPrice <= 0) {
+      return (updated: signal, events: const <SignalTransitionEvent>[]);
+    }
+    final risk = (cur.initialRiskPerUnit.isFinite && cur.initialRiskPerUnit > 0)
+        ? cur.initialRiskPerUnit
+        : cur.entryPrice * 0.01;
 
     final startMs = cur.lastProcessedBarTimeMs ?? cur.createdAt.millisecondsSinceEpoch;
     final newBars = [
@@ -355,6 +360,14 @@ class SignalOutcomeTracker {
 
     for (final bar in newBars) {
       if (cur.isClosed) break;
+      if (!bar.open.isFinite ||
+          !bar.high.isFinite ||
+          !bar.low.isFinite ||
+          !bar.close.isFinite ||
+          bar.open <= 0 ||
+          bar.close <= 0) {
+        continue;
+      }
       final barCloseTime = DateTime.fromMillisecondsSinceEpoch(
         bar.openTimeMs + cur.interval.ms,
         isUtc: true,
@@ -467,7 +480,10 @@ class SignalOutcomeTracker {
 
     // Yeni mum gelmemiş olsa bile saat itibarıyla süresi dolduysa kapat
     if (cur.isActive && !now.isBefore(cur.expiresAt) && closedBars.isNotEmpty) {
-      cur = _expireSignal(cur, closedBars.last.close, now, risk, closedBars.last.openTimeMs, events);
+      final lastClose = closedBars.last.close;
+      if (lastClose.isFinite && lastClose > 0) {
+        cur = _expireSignal(cur, lastClose, now, risk, closedBars.last.openTimeMs, events);
+      }
     }
 
     if (cur != signal) {
@@ -516,8 +532,13 @@ class SignalOutcomeTracker {
   }) async {
     final cur = await store.byId(id);
     if (cur == null || cur.isClosed) return null;
+    if (!currentPrice.isFinite || currentPrice <= 0 || !cur.entryPrice.isFinite || cur.entryPrice <= 0) {
+      return null;
+    }
     final now = (nowOverride ?? _clock()).toUtc();
-    final risk = cur.initialRiskPerUnit > 0 ? cur.initialRiskPerUnit : cur.entryPrice * 0.01;
+    final risk = (cur.initialRiskPerUnit.isFinite && cur.initialRiskPerUnit > 0)
+        ? cur.initialRiskPerUnit
+        : cur.entryPrice * 0.01;
     final rMult = double.parse(((currentPrice - cur.entryPrice) / risk).toStringAsFixed(2));
     final pct = double.parse((((currentPrice - cur.entryPrice) / cur.entryPrice) * 100.0).toStringAsFixed(2));
     final prev = cur.status;

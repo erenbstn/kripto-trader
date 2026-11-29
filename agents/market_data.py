@@ -6,12 +6,15 @@ Hiçbir API anahtarı veya harici kütüphane (pip) gerektirmez.
 import datetime
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 UA = "Mozilla/5.0 (compatible; kripto-multi-agent/2.0)"
+MAX_HTTP_BYTES = 10 * 1024 * 1024
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]{1,24}$")
 BINANCE_SPOT_HOSTS = (
     "https://data-api.binance.vision",
     "https://api.binance.com",
@@ -52,6 +55,8 @@ def normalize_symbol(sym: str) -> str:
         raise MarketDataError("Boş sembol")
     if not s.endswith("USDT"):
         s += "USDT"
+    if not _SYMBOL_RE.fullmatch(s):
+        raise MarketDataError("Geçersiz sembol")
     return s
 
 
@@ -61,10 +66,20 @@ def to_yahoo_crypto(sym: str) -> str:
     return f"{base}-USD"
 
 
-def http_get_json(url: str, timeout: int = 15):
+def http_get_json(url: str, timeout: int = 15, max_bytes: int = MAX_HTTP_BYTES):
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise MarketDataError("Güvensiz URL protokolü reddedildi")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", "replace")
+        final_url = getattr(resp, "geturl", lambda: url)()
+        if isinstance(final_url, str):
+            final_scheme = urllib.parse.urlsplit(final_url).scheme.lower()
+            if final_scheme and final_scheme != "https":
+                raise MarketDataError("Güvensiz yönlendirme reddedildi")
+        raw_bytes = resp.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            raise MarketDataError("Yanıt boyutu sınırı aşıldı")
+        raw = raw_bytes.decode("utf-8", "replace")
         return json.loads(raw)
 
 

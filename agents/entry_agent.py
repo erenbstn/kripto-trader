@@ -8,6 +8,7 @@ Temel Kural:
 
 import datetime
 import json
+import math
 import os
 from .market_data import fetch_klines, normalize_symbol
 from .scanner_agent import session_orb_bars, compute_atr, wilder_rsi
@@ -48,7 +49,8 @@ def check_entry(
     rsi_val = wilder_rsi(closes, 14) or 50.0
     atr_val = compute_atr(bars, 14)
 
-    avg_vol = sum(b["qv"] for b in bars[-21:-1]) / 20.0 if len(bars) >= 21 else last_bar["qv"]
+    vol_slice = bars[-21:-1]
+    avg_vol = (sum(b["qv"] for b in vol_slice) / len(vol_slice)) if vol_slice else last_bar["qv"]
     vol_x = (last_bar["qv"] / avg_vol) if avg_vol > 0 else 1.0
 
     if setup == "orb" and orb:
@@ -60,6 +62,16 @@ def check_entry(
         ref_slice = bars[-4:-1] if len(bars) >= 4 else bars[-3:]
         or_high = orb["or_high"] if orb else max(b["h"] for b in ref_slice)
         or_low = orb["or_low"] if orb else min(b["l"] for b in ref_slice)
+
+    if not math.isfinite(last_bar["c"]) or last_bar["c"] <= 0 or not math.isfinite(ref_level) or ref_level <= 0:
+        return {
+            "created_by": "entry_agent",
+            "symbol": sym,
+            "setup": setup,
+            "status": "no-data",
+            "reason": "Geçersiz kapanış fiyatı veya kırılım seviyesi",
+            "checked_at": now_iso,
+        }
 
     # Kapanmış son mum seviyenin üzerinde mi?
     triggered = False

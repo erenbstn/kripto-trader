@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:pusula_core/pusula_core.dart';
 import 'package:test/test.dart';
@@ -215,6 +216,69 @@ void main() {
       expect(p.supports(btc, BarInterval.d1), isFalse);
       expect(() => p.fetchCandles(thy, BarInterval.d1, limit: 10, now: DateTime.utc(2026, 11, 10)),
           throwsA(isA<ProviderException>()));
+    });
+  });
+
+  group('Güvenlik doğrulamaları (HTTPS, boyut sınırı, sembol enjeksiyonu)', () {
+    test('NetworkHttpFetcher güvensiz HTTP ve userInfo URI bağlantılarını reddeder, boyut sınırını uygular', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((req) async {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.write('{"ok":true}');
+        await req.response.close();
+      });
+
+      final strictFetcher = NetworkHttpFetcher();
+      addTearDown(strictFetcher.close);
+      await expectLater(
+        () => strictFetcher.getText(Uri.parse('http://127.0.0.1:${server.port}/test')),
+        throwsA(isA<HttpFetchException>()),
+      );
+      await expectLater(
+        () => strictFetcher.getText(Uri.parse('https://user:pass@api.binance.com/api/v3/klines')),
+        throwsA(isA<HttpFetchException>()),
+      );
+
+      final loopbackFetcher = NetworkHttpFetcher(allowLoopbackHttp: true, maxResponseBytes: 5);
+      addTearDown(loopbackFetcher.close);
+      await expectLater(
+        () => loopbackFetcher.getText(Uri.parse('http://127.0.0.1:${server.port}/test')),
+        throwsA(isA<HttpFetchException>()),
+      );
+
+      final okLoopback = NetworkHttpFetcher(allowLoopbackHttp: true, maxResponseBytes: 1024);
+      addTearDown(okLoopback.close);
+      expect(await okLoopback.getText(Uri.parse('http://127.0.0.1:${server.port}/test')), '{"ok":true}');
+    });
+
+    test('Sağlayıcılar yol/sorgu enjeksiyonlu sembolleri ve NaN değerleri reddeder', () async {
+      final now = DateTime.utc(2026, 11, 10, 12);
+      final f = FakeFetcher((_) => '[]');
+      const badBist = Instrument.bist('../EVIL');
+      const badCrypto = Instrument.crypto('BTC?limit=1');
+
+      await expectLater(
+        () => YahooProvider(f).fetchCandles(badBist, BarInterval.d1, limit: 10, now: now),
+        throwsA(isA<ProviderException>()),
+      );
+      await expectLater(
+        () => IsYatirimProvider(f).fetchCandles(badBist, BarInterval.d1, limit: 10, now: now),
+        throwsA(isA<ProviderException>()),
+      );
+      await expectLater(
+        () => BinanceProvider(f).fetchCandles(badCrypto, BarInterval.h1, limit: 10, now: now),
+        throwsA(isA<ProviderException>()),
+      );
+      expect(f.calls, isEmpty);
+
+      final nanBody = jsonEncode([
+        [1762768800000, 'NaN', '102', '99', '101', '10', 1762772399999, '1000', 5, '5', '500', '0'],
+      ]);
+      await expectLater(
+        () => BinanceProvider(FakeFetcher((_) => nanBody)).fetchCandles(btc, BarInterval.h1, limit: 10, now: now),
+        throwsA(isA<ProviderException>()),
+      );
     });
   });
 }

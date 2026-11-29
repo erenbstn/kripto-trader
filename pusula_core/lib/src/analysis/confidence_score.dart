@@ -106,11 +106,12 @@ class ConfidenceScorer {
     );
 
     // 2. Hacim teyidi (0–15)
-    var volPts = ((detection.volumeRatio - 0.8) * 10.0).round().clamp(0, 12);
-    if (detection.takerBuyRatio >= 0.56) volPts += 3;
+    final safeVolRatio = detection.volumeRatio.isFinite ? detection.volumeRatio : 0.0;
+    var volPts = ((safeVolRatio - 0.8) * 10.0).round().clamp(0, 12);
+    if (detection.takerBuyRatio.isFinite && detection.takerBuyRatio >= 0.56) volPts += 3;
     volPts = volPts.clamp(0, 15);
     reasons.add(
-      'Hacim (${detection.volumeRatio.toStringAsFixed(2)}x ortalama): +$volPts/15',
+      'Hacim (${safeVolRatio.toStringAsFixed(2)}x ortalama): +$volPts/15',
     );
 
     // 3. Rejim uyumu (0–15)
@@ -138,18 +139,20 @@ class ConfidenceScorer {
     reasons.add('Üst dilim (${mtf.higherInterval.code} ${mtf.trend.label}): +$mtfPts/15');
 
     // 5. Monte Carlo sonucu (0–15)
+    final safeAvgR = monteCarlo.avgR.isFinite ? monteCarlo.avgR : 0.0;
     var mcPts = 0;
     if (monteCarlo.approved) {
-      mcPts = (8 + (monteCarlo.avgR * 20).round()).clamp(8, 15);
-    } else if (monteCarlo.avgR > 0) {
-      mcPts = (monteCarlo.avgR * 15).round().clamp(2, 7);
+      mcPts = (8 + (safeAvgR * 20).round()).clamp(8, 15);
+    } else if (safeAvgR > 0) {
+      mcPts = (safeAvgR * 15).round().clamp(2, 7);
     }
     reasons.add(
-      'Monte Carlo (Ort. ${monteCarlo.avgR >= 0 ? '+' : ''}${monteCarlo.avgR.toStringAsFixed(2)}R): +$mcPts/15',
+      'Monte Carlo (Ort. ${safeAvgR >= 0 ? '+' : ''}${safeAvgR.toStringAsFixed(2)}R): +$mcPts/15',
     );
 
     // 6. R:R oranı (0–15) — işlem maliyeti biliniyorsa NET oran üzerinden puanlanır
-    final effRr = netRewardRisk ?? plan.rewardRisk;
+    final rawEffRr = netRewardRisk ?? plan.rewardRisk;
+    final effRr = rawEffRr.isFinite ? rawEffRr : 0.0;
     final rrPts = ((effRr - 1.0) * 12.0).round().clamp(0, 15);
     reasons.add(netRewardRisk == null
         ? 'Ödül/Risk (${plan.rewardRisk.toStringAsFixed(2)}R): +$rrPts/15'

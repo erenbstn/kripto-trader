@@ -42,6 +42,9 @@ class IsYatirimProvider implements MarketDataProvider {
     if (!supports(instrument, interval)) {
       throw ProviderException(id, 'yalnızca BIST günlük mum desteklenir');
     }
+    if (!isValidProviderSymbol(instrument.symbol)) {
+      throw ProviderException(id, 'geçersiz sembol');
+    }
     final end = BistCalendar.toTrt(now);
     final start = end.subtract(Duration(days: (limit * 1.6).ceil() + 10));
     final uri = Uri.https(host, path, {

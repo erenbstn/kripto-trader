@@ -203,4 +203,58 @@ void main() {
     await buildScanner().scan([plan(const [sol, eth])], onProgress: (d, t) => seen.add((d, t)));
     expect(seen, [(1, 2), (2, 2)]);
   });
+
+  test('haber vetosu ve fonlama vetosu MarketScanner üzerinden adayları eler; haber hatası taramayı durdurmaz', () async {
+    bullish = {'SOLUSDT', 'ETHUSDT'};
+
+    // 1. NewsAnalyzer http ile: SOL için hack haberi döner, FNG ağ hatası fırlatsa da veto çalışır
+    final fakeHttp = FakeFetcher((uri) {
+      if (uri.host.contains('cointelegraph')) {
+        return '<rss><channel><item><title><![CDATA[<b>Solana</b> bridge exploited for 20M]]></title></item></channel></rss>';
+      }
+      throw HttpFetchException('ağ kapalı');
+    });
+    final svc = MarketDataService(
+      providers: [provider],
+      clock: clock.call,
+      limiter: testLimiter(clock, minGap: Duration.zero),
+    );
+    final scanner = MarketScanner(
+      data: svc,
+      journal: journal,
+      clock: clock.call,
+      engine: SignalEngine(
+        clock: clock.call,
+        monteCarlo: const MonteCarloSimulator(replays: 500, seed: 5),
+        newsAnalyzer: NewsAnalyzer(http: fakeHttp),
+      ),
+    );
+
+    final out = await scanner.scan(
+      [plan(const [sol, eth])],
+      fundingRatesPct: {eth: 0.30},
+    );
+    final solCand = out.candidates.firstWhere((c) => c.instrument == sol);
+    final ethCand = out.candidates.firstWhere((c) => c.instrument == eth);
+    expect(solCand.approved, isFalse);
+    expect(solCand.stage, FunnelStage.news);
+    expect(ethCand.approved, isFalse);
+    expect(ethCand.stage, FunnelStage.whale);
+    expect(out.newSignals, isEmpty);
+  });
+
+  test('aynı tarama turunda mükerrer varlık × öneri türü yalnızca bir kez kaydedilir', () async {
+    bullish = {'SOLUSDT'};
+    final dupPlan = MarketScanPlan(
+      market: Market.crypto,
+      instruments: const [sol, sol],
+      benchmark: btc,
+      benchmarkInterval: BarInterval.h4,
+      intervals: const [ScanIntervalPlan(BarInterval.h1, weekly: false)],
+    );
+    final out = await buildScanner().scan([dupPlan]);
+    expect(out.approvedCount, 1);
+    expect(journal.length, 1);
+    expect(out.rejectionsByStage[FunnelStage.duplicate], 1);
+  });
 }

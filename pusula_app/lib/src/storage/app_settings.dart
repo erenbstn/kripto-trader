@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:pusula_core/pusula_core.dart';
 
 /// Uygulama içi kullanıcı ayarları.
@@ -140,6 +141,59 @@ class AppSettings {
         usdTryRate: usdTryRate ?? this.usdTryRate,
       );
 
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppSettings &&
+          other.budgetAmount == budgetAmount &&
+          other.riskAppetite == riskAppetite &&
+          other.darkMode == darkMode &&
+          other.reduceAnimations == reduceAnimations &&
+          other.batterySaverMode == batterySaverMode &&
+          other.notifySignal == notifySignal &&
+          other.notifyOutcome == notifyOutcome &&
+          other.notifyReport == notifyReport &&
+          other.notifySystem == notifySystem &&
+          other.quietHoursEnabled == quietHoursEnabled &&
+          other.quietStartHourTrt == quietStartHourTrt &&
+          other.quietEndHourTrt == quietEndHourTrt &&
+          other.maxDailyNotifications == maxDailyNotifications &&
+          other.liveMonitorEnabled == liveMonitorEnabled &&
+          other.activeStrategyVersion == activeStrategyVersion &&
+          other.updateRepo == updateRepo &&
+          other.autoCheckUpdates == autoCheckUpdates &&
+          listEquals(other.favoriteSymbols, favoriteSymbols) &&
+          listEquals(other.customBistSymbols, customBistSymbols) &&
+          other.scanOnlyFavorites == scanOnlyFavorites &&
+          other.scanAllBistUniverse == scanAllBistUniverse &&
+          other.usdTryRate == usdTryRate;
+
+  @override
+  int get hashCode => Object.hashAll([
+        budgetAmount,
+        riskAppetite,
+        darkMode,
+        reduceAnimations,
+        batterySaverMode,
+        notifySignal,
+        notifyOutcome,
+        notifyReport,
+        notifySystem,
+        quietHoursEnabled,
+        quietStartHourTrt,
+        quietEndHourTrt,
+        maxDailyNotifications,
+        liveMonitorEnabled,
+        activeStrategyVersion,
+        updateRepo,
+        autoCheckUpdates,
+        Object.hashAll(favoriteSymbols),
+        Object.hashAll(customBistSymbols),
+        scanOnlyFavorites,
+        scanAllBistUniverse,
+        usdTryRate,
+      ]);
+
   Map<String, Object?> toJson() => {
         'budgetAmount': budgetAmount,
         'riskAppetite': riskAppetite.name,
@@ -165,42 +219,101 @@ class AppSettings {
         'usdTryRate': usdTryRate,
       };
 
+  static bool _readBool(Object? raw, bool fallback) {
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    if (raw is String) {
+      final lower = raw.trim().toLowerCase();
+      if (lower == 'true' || lower == '1') return true;
+      if (lower == 'false' || lower == '0') return false;
+    }
+    return fallback;
+  }
+
+  static double _readDouble(
+    Object? raw,
+    double fallback, {
+    required double minExclusive,
+    double? maxInclusive,
+  }) {
+    final parsed = raw is num ? raw.toDouble() : (raw is String ? double.tryParse(raw.trim()) : null);
+    if (parsed == null || !parsed.isFinite || parsed <= minExclusive) {
+      return fallback;
+    }
+    if (maxInclusive != null && parsed > maxInclusive) {
+      return fallback;
+    }
+    return parsed;
+  }
+
+  static int _readInt(Object? raw, int fallback, {required int min, required int max}) {
+    final parsed = raw is num ? raw.toInt() : (raw is String ? int.tryParse(raw.trim()) : null);
+    if (parsed == null) return fallback;
+    return parsed.clamp(min, max);
+  }
+
+  static String _readString(Object? raw, String fallback, {int maxLength = 64}) {
+    if (raw is! String) return fallback;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.length > maxLength) return fallback;
+    return trimmed;
+  }
+
+  static final RegExp _symbolRx = RegExp(r'^[A-Z0-9._-]{1,24}$');
+  static final RegExp _repoRx = RegExp(r'^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$');
+  static const int _maxSymbolListCount = 250;
+
+  static String _readUpdateRepo(Object? raw, String fallback) {
+    if (raw is! String) return fallback;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (!_repoRx.hasMatch(trimmed) || trimmed.contains('..')) return fallback;
+    return trimmed;
+  }
+
   static List<String>? _readStringList(Object? raw) {
     if (raw is! List) return null;
-    return [
-      for (final item in raw)
-        if (item is String && item.trim().isNotEmpty) item.trim().toUpperCase(),
-    ];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in raw) {
+      if (out.length >= _maxSymbolListCount) break;
+      if (item is! String) continue;
+      final clean = item.trim().toUpperCase();
+      if (clean.isNotEmpty && !clean.contains('..') && _symbolRx.hasMatch(clean) && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+    return out;
   }
 
   static AppSettings fromJson(Map<String, Object?> j) => AppSettings(
-        budgetAmount: (j['budgetAmount'] as num?)?.toDouble() ?? 100000.0,
+        budgetAmount: _readDouble(j['budgetAmount'], 100000.0, minExclusive: 0.0, maxInclusive: 1e12),
         riskAppetite: j['riskAppetite'] is String
             ? RiskAppetite.values.firstWhere(
                 (e) => e.name == j['riskAppetite'],
                 orElse: () => RiskAppetite.balanced,
               )
             : RiskAppetite.balanced,
-        darkMode: (j['darkMode'] as bool?) ?? true,
-        reduceAnimations: (j['reduceAnimations'] as bool?) ?? false,
-        batterySaverMode: (j['batterySaverMode'] as bool?) ?? false,
-        notifySignal: (j['notifySignal'] as bool?) ?? true,
-        notifyOutcome: (j['notifyOutcome'] as bool?) ?? true,
-        notifyReport: (j['notifyReport'] as bool?) ?? true,
-        notifySystem: (j['notifySystem'] as bool?) ?? true,
-        quietHoursEnabled: (j['quietHoursEnabled'] as bool?) ?? true,
-        quietStartHourTrt: (j['quietStartHourTrt'] as num?)?.toInt() ?? 23,
-        quietEndHourTrt: (j['quietEndHourTrt'] as num?)?.toInt() ?? 8,
-        maxDailyNotifications: (j['maxDailyNotifications'] as num?)?.toInt() ?? 20,
-        liveMonitorEnabled: (j['liveMonitorEnabled'] as bool?) ?? false,
-        activeStrategyVersion: (j['activeStrategyVersion'] as String?) ?? '2.0.0',
-        updateRepo: (j['updateRepo'] as String?) ?? 'erenbstn/kripto-trader',
-        autoCheckUpdates: (j['autoCheckUpdates'] as bool?) ?? true,
+        darkMode: _readBool(j['darkMode'], true),
+        reduceAnimations: _readBool(j['reduceAnimations'], false),
+        batterySaverMode: _readBool(j['batterySaverMode'], false),
+        notifySignal: _readBool(j['notifySignal'], true),
+        notifyOutcome: _readBool(j['notifyOutcome'], true),
+        notifyReport: _readBool(j['notifyReport'], true),
+        notifySystem: _readBool(j['notifySystem'], true),
+        quietHoursEnabled: _readBool(j['quietHoursEnabled'], true),
+        quietStartHourTrt: _readInt(j['quietStartHourTrt'], 23, min: 0, max: 23),
+        quietEndHourTrt: _readInt(j['quietEndHourTrt'], 8, min: 0, max: 23),
+        maxDailyNotifications: _readInt(j['maxDailyNotifications'], 20, min: 1, max: 500),
+        liveMonitorEnabled: _readBool(j['liveMonitorEnabled'], false),
+        activeStrategyVersion: _readString(j['activeStrategyVersion'], '2.0.0'),
+        updateRepo: _readUpdateRepo(j['updateRepo'], 'erenbstn/kripto-trader'),
+        autoCheckUpdates: _readBool(j['autoCheckUpdates'], true),
         favoriteSymbols: _readStringList(j['favoriteSymbols']) ?? const ['THYAO', 'ASELS', 'BTCUSDT', 'SOLUSDT'],
         customBistSymbols: _readStringList(j['customBistSymbols']) ?? const [],
-        scanOnlyFavorites: (j['scanOnlyFavorites'] as bool?) ?? false,
-        scanAllBistUniverse: (j['scanAllBistUniverse'] as bool?) ?? false,
-        usdTryRate: (j['usdTryRate'] as num?)?.toDouble() ?? 36.50,
+        scanOnlyFavorites: _readBool(j['scanOnlyFavorites'], false),
+        scanAllBistUniverse: _readBool(j['scanAllBistUniverse'], false),
+        usdTryRate: _readDouble(j['usdTryRate'], 36.50, minExclusive: 1.0, maxInclusive: 100000.0),
       );
 }
 
@@ -219,6 +332,10 @@ class MemorySettingsStore implements SettingsStore {
   @override
   Future<void> save(AppSettings settings) async {
     _current = settings;
+  }
+
+  Future<void> clear() async {
+    _current = const AppSettings();
   }
 }
 

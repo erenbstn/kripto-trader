@@ -109,24 +109,37 @@ class WeeklyReportGenerator {
     var wins = 0;
 
     for (final sig in proposals) {
-      final weight = sig.allocatedWeightPct ?? 10.0;
+      final rawWeight = sig.allocatedWeightPct;
+      final weight = (rawWeight != null && rawWeight.isFinite && rawWeight >= 0) ? rawWeight : 10.0;
       final double pct;
       final double rMult;
       final double exitOrCur;
       final String note;
 
-      if (sig.isClosed && sig.realizedPct != null && sig.realizedR != null) {
+      if (sig.isClosed &&
+          sig.realizedPct != null &&
+          sig.realizedR != null &&
+          sig.realizedPct!.isFinite &&
+          sig.realizedR!.isFinite) {
         pct = sig.realizedPct!;
         rMult = sig.realizedR!;
-        exitOrCur = sig.exitPrice ?? sig.entryPrice;
+        exitOrCur = (sig.exitPrice != null && sig.exitPrice!.isFinite && sig.exitPrice! > 0)
+            ? sig.exitPrice!
+            : sig.entryPrice;
         note = sig.exitReason ?? sig.status.label;
       } else {
-        final curP = currentPrices[sig.instrument] ??
-            (sig.status == SignalStatus.target1 ? sig.target1 : sig.entryPrice);
+        final rawCur = currentPrices[sig.instrument];
+        final fallbackP = sig.status == SignalStatus.target1 ? sig.target1 : sig.entryPrice;
+        final curP = (rawCur != null && rawCur.isFinite && rawCur > 0) ? rawCur : fallbackP;
         exitOrCur = curP;
-        final risk = sig.initialRiskPerUnit > 0 ? sig.initialRiskPerUnit : sig.entryPrice * 0.01;
-        pct = double.parse((((curP - sig.entryPrice) / sig.entryPrice) * 100.0).toStringAsFixed(2));
-        rMult = double.parse(((curP - sig.entryPrice) / risk).toStringAsFixed(2));
+        final safeEntry = (sig.entryPrice.isFinite && sig.entryPrice > 0) ? sig.entryPrice : 0.0;
+        final risk = sig.initialRiskPerUnit.isFinite && sig.initialRiskPerUnit > 0
+            ? sig.initialRiskPerUnit
+            : safeEntry * 0.01;
+        final rawPct = (safeEntry > 0 && curP.isFinite) ? ((curP - safeEntry) / safeEntry) * 100.0 : 0.0;
+        final rawR = (risk > 0 && curP.isFinite && safeEntry > 0) ? (curP - safeEntry) / risk : 0.0;
+        pct = double.parse((rawPct.isFinite ? rawPct : 0.0).toStringAsFixed(2));
+        rMult = double.parse((rawR.isFinite ? rawR : 0.0).toStringAsFixed(2));
         note = sig.status == SignalStatus.target1
             ? 'Hedef 1 görüldü, stop başabaşta açık'
             : 'Açık pozisyon (anlık fiyatla değerlendirildi)';
@@ -196,7 +209,15 @@ class WeeklyReportGenerator {
       return ShortTermMarketSummary.empty(market);
     }
 
-    final closed = [for (final s in signals) if (s.isClosed && s.realizedR != null && s.realizedPct != null) s];
+    final closed = [
+      for (final s in signals)
+        if (s.isClosed &&
+            s.realizedR != null &&
+            s.realizedPct != null &&
+            s.realizedR!.isFinite &&
+            s.realizedPct!.isFinite)
+          s,
+    ];
     final openCount = signals.length - closed.length;
 
     var totalPct = 0.0;
@@ -227,10 +248,13 @@ class WeeklyReportGenerator {
     final breakdown = <StrategyBreakdownItem>[];
     for (final entry in byStratMap.entries) {
       final list = entry.value;
-      final cls = [for (final s in list) if (s.isClosed && s.realizedR != null) s];
+      final cls = [for (final s in list) if (s.isClosed && s.realizedR != null && s.realizedR!.isFinite) s];
       final w = cls.where((s) => s.realizedR! > 0).length;
       final sumR = cls.fold<double>(0.0, (a, b) => a + b.realizedR!);
-      final sumPct = cls.fold<double>(0.0, (a, b) => a + (b.realizedPct ?? 0.0));
+      final sumPct = cls.fold<double>(
+        0.0,
+        (a, b) => a + ((b.realizedPct != null && b.realizedPct!.isFinite) ? b.realizedPct! : 0.0),
+      );
       breakdown.add(StrategyBreakdownItem(
         strategyCode: entry.key,
         strategyLabel: list.first.strategy.label,

@@ -408,7 +408,9 @@ List<PerformanceCurvePoint> performanceCurveFrom(Iterable<WeeklyReport> reports)
   for (final r in sorted) {
     if (!r.lastWeekReview.hasData) continue;
     final wRet = r.lastWeekReview.weightedPortfolioReturnPct;
-    index = index * (1.0 + wRet / 100.0);
+    if (!wRet.isFinite) continue;
+    final mult = (1.0 + wRet / 100.0).clamp(0.0, double.infinity);
+    index = index * mult;
     points.add(PerformanceCurvePoint(
       reportId: r.id,
       date: r.generatedAt,

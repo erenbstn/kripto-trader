@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pusula_core/pusula_core.dart';
 
 import '../state/pusula_controller.dart';
+import '../storage/app_settings.dart';
 import '../theme/gunduz_theme.dart';
 import '../update/app_updater.dart';
 import '../widgets/common.dart';
@@ -25,7 +26,20 @@ class OzetScreen extends ConsumerStatefulWidget {
 }
 
 class _OzetScreenState extends ConsumerState<OzetScreen> {
+  static final RegExp _bistQueryRegex = RegExp(r'^[A-Z0-9]{3,6}$');
+
   _MarketListFilter _marketFilter = _MarketListFilter.all;
+  List<String>? _cachedCustomBist;
+  List<Instrument>? _cachedBistCatalog;
+
+  List<Instrument> _bistCatalogFor(AppSettings settings) {
+    final custom = settings.customBistSymbols;
+    if (_cachedBistCatalog != null && identical(_cachedCustomBist, custom)) {
+      return _cachedBistCatalog!;
+    }
+    _cachedCustomBist = custom;
+    return _cachedBistCatalog = buildBistCatalog(settings);
+  }
 
   bool _matchesQuery(Instrument ins, String q) {
     if (q.isEmpty) return true;
@@ -188,9 +202,10 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
     final flat2D = state.settings.shouldSimplifyAnimations || disableAnim;
     final alloc = state.currentReport.newAllocation;
 
-    final rawSignals = state.isDemo ? state.effectiveActiveSignals : state.effectiveShortTermSignals;
+    final shortTermSignals = state.effectiveShortTermSignals;
+    final rawSignals = state.isDemo ? state.effectiveActiveSignals : shortTermSignals;
     final dailySignals = [
-      for (final s in state.effectiveShortTermSignals)
+      for (final s in shortTermSignals)
         if (classifyHorizon(s) == InvestmentHorizon.daily) s,
     ];
     final breakdown = HorizonBudgetBreakdown.compute(
@@ -202,6 +217,7 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
       for (final s in rawSignals)
         if (_matchesQuery(s.instrument, query)) s,
     ];
+    final priceLookup = openSignals.isEmpty ? const <Instrument, double>{} : state.buildPriceLookup();
     final weeklyRecs = [
       for (final r in alloc.recommendations)
         if (_matchesQuery(r.instrument, query)) r,
@@ -210,7 +226,7 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
       for (final r in alloc.recommendations)
         r.instrument.symbol.toUpperCase(): state.settings.budgetAmount * r.weightPct / 100.0,
     };
-    final bistCatalog = buildBistCatalog(state.settings);
+    final bistCatalog = _bistCatalogFor(state.settings);
     final showCryptoSection = _marketFilter == _MarketListFilter.all ||
         _marketFilter == _MarketListFilter.favorites ||
         _marketFilter == _MarketListFilter.crypto;
@@ -251,7 +267,7 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
         }
       }
       final cleanQuery = BistUniverse.normalizeSymbol(query);
-      if (RegExp(r'^[A-Z0-9]{3,6}$').hasMatch(cleanQuery) &&
+      if (_bistQueryRegex.hasMatch(cleanQuery) &&
           !CryptoUniverse.contains(cleanQuery) &&
           !listedSymbols.contains(cleanQuery) &&
           !extraLookupInstruments.any((i) => i.symbol.toUpperCase() == cleanQuery)) {
@@ -286,19 +302,19 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
           ),
         ],
         if (state.isDemo) ...[const Gap(8), const _DemoBanner()],
-        const Gap(12),
+        const Gap(8),
         _PhantomHeroSection(
           state: state,
           breakdown: breakdown,
           onSelectBudget: () => _showBudgetRiskSheet(context, controller),
         ),
-        const Gap(12),
+        const Gap(8),
         _PhantomCashCapsule(
           state: state,
           breakdown: breakdown,
           onTap: () => _showBudgetRiskSheet(context, controller),
         ),
-        const Gap(12),
+        const Gap(8),
         HorizonBudgetSummaryCard(
           breakdown: breakdown,
           userSelectedMode: state.settings.isUserSelectedMode,
@@ -307,10 +323,10 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
           onPickAssets: () => _openUniverseBrowser(context),
           onEditBudget: () => _showBudgetRiskSheet(context, controller),
         ),
-        const Gap(12),
+        const Gap(8),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: Donut3DChart(
               slices: state.donutSlices,
               flat2D: flat2D,
@@ -320,7 +336,7 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
           ),
         ),
         if (!state.isDemo) ...[
-          const Gap(12),
+          const Gap(8),
           _ScanSummaryCard(state: state, onScan: () => controller.refreshLiveMarketData(forceRefresh: true)),
         ],
       ],
@@ -330,84 +346,99 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
             'Önerilen Portföy (${weeklyRecs.length}) ›',
             subtitle: 'Sadece Spot · Alım tutarı & adet',
           ),
-          SizedBox(
-            height: 162,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: weeklyRecs.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (ctx, i) {
-                final rec = weeklyRecs[i];
-                final tlAmount = state.settings.budgetAmount * rec.weightPct / 100.0;
-                final plan = OrderSizingPlan.fromSignal(
-                  signal: rec.signal,
-                  allocatedTry: tlAmount,
-                  usdTryRate: state.settings.usdTryRate,
-                );
-                return InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () => _showSliceModal(
-                    ctx,
-                    DonutSliceData(
-                      id: 'rec_${rec.instrument.symbol}',
-                      label: rec.instrument.short,
-                      categoryLabel: rec.instrument.market == Market.bist ? 'BIST' : 'Kripto',
-                      weightPct: rec.weightPct,
-                      color: SymbolAvatarBadge.badgeColor(rec.instrument),
-                      subtitle: '${plan.horizon.label} · ${rec.signal.strategy.label}',
-                      recommendation: rec,
-                    ),
-                    state,
-                  ),
-                  child: Container(
-                    width: 172,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: p.card,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: p.border.withValues(alpha: 0.65)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            SymbolAvatarBadge(instrument: rec.instrument, size: 38),
-                            Tag(Fmt.pct(rec.weightPct, decimals: 0), color: p.accent),
-                          ],
+          Builder(
+            builder: (context) {
+              final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14.0).clamp(1.0, 2.5);
+              final cardHeight = 162.0 + (textScale - 1.0) * 86.0;
+              final cardWidth = 172.0 + (textScale - 1.0) * 68.0;
+              return SizedBox(
+                height: cardHeight,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: weeklyRecs.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 10),
+                  itemBuilder: (ctx, i) {
+                    final rec = weeklyRecs[i];
+                    final tlAmount = state.settings.budgetAmount * rec.weightPct / 100.0;
+                    final plan = OrderSizingPlan.fromSignal(
+                      signal: rec.signal,
+                      allocatedTry: tlAmount,
+                      usdTryRate: state.settings.usdTryRate,
+                    );
+                    return Semantics(
+                      button: true,
+                      label:
+                          '${rec.instrument.short}, ${plan.horizon.label}, ağırlık yüzde ${rec.weightPct.round()}, '
+                          '${Fmt.currencyTry(tlAmount)}, ${plan.qtyBuyLabel()} alım planı. Detayları aç',
+                      excludeSemantics: true,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () => _showSliceModal(
+                          ctx,
+                          DonutSliceData(
+                            id: 'rec_${rec.instrument.symbol}',
+                            label: rec.instrument.short,
+                            categoryLabel: rec.instrument.market == Market.bist ? 'BIST' : 'Kripto',
+                            weightPct: rec.weightPct,
+                            color: SymbolAvatarBadge.badgeColor(rec.instrument),
+                            subtitle: '${plan.horizon.label} · ${rec.signal.strategy.label}',
+                            recommendation: rec,
+                          ),
+                          state,
                         ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              rec.instrument.short,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                            ),
-                            Text(
-                              plan.horizon.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textDim),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${Fmt.currencyTry(tlAmount)} · ${plan.qtyBuyLabel()} AL',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.profit),
-                            ),
-                          ],
+                        child: Container(
+                          width: cardWidth,
+                          padding: const EdgeInsets.all(14),
+                          decoration: GunduzTheme.cardDecoration(p),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  SymbolAvatarBadge(instrument: rec.instrument, size: 38),
+                                  Tag(Fmt.pct(rec.weightPct, decimals: 0), color: p.accent),
+                                ],
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    rec.instrument.short,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                                  ),
+                                  Text(
+                                    plan.horizon.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: p.textDim),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${Fmt.currencyTry(tlAmount)} · ${plan.qtyBuyLabel()} AL',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.profit,
+                                      fontFeatures: GunduzTheme.tabularFigures,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
           ),
         ],
         SectionTitle(
@@ -416,11 +447,21 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
         ),
         if (openSignals.isEmpty)
           EmptyNote(
-            icon: Icons.radar,
+            icon: query.isNotEmpty ? Icons.search_off_rounded : Icons.radar,
             title: query.isNotEmpty ? 'Eşleşen sinyal yok' : 'Aktif sinyal yok',
-            body: state.lastScan == null && !state.isDemo
-                ? 'Tarama bekleniyor.'
-                : 'Seçili kriterde onaylı sinyal yok.',
+            body: query.isNotEmpty
+                ? '"$query" aramasıyla eşleşen aktif spot sinyali bulunamadı.'
+                : (state.lastScan == null && !state.isDemo
+                    ? 'Tarama bekleniyor.'
+                    : 'Seçili kriterde onaylı sinyal yok.'),
+            action: query.isNotEmpty
+                ? OutlinedButton.icon(
+                    key: const Key('btn_ozet_clear_signal_search'),
+                    onPressed: () => ref.read(searchQueryProvider.notifier).state = '',
+                    icon: const Icon(Icons.clear, size: 16),
+                    label: const Text('Aramayı Temizle'),
+                  )
+                : null,
           )
         else
           Card(
@@ -436,15 +477,16 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
                         final allocTry = isDaily
                             ? breakdown.dailyPerSignalTry
                             : (recAllocBySymbol[sig.instrument.symbol.toUpperCase()] ?? 0.0);
+                        final curPrice = priceLookup[sig.instrument];
                         return _PhantomSignalRow(
                           signal: sig,
-                          currentPrice: state.priceOf(sig.instrument),
+                          currentPrice: curPrice,
                           allocatedTry: allocTry,
                           usdTryRate: state.settings.usdTryRate,
                           onTap: () => _showSignalModal(
                             context,
                             sig,
-                            state.priceOf(sig.instrument),
+                            curPrice,
                             allocatedTry: allocTry,
                             usdTryRate: state.settings.usdTryRate,
                           ),
@@ -456,56 +498,47 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
               ),
             ),
           ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            const Expanded(
-              child: SectionTitle(
-                'Piyasa ›',
-                subtitle: 'BIST (₺) · Kripto 10 coin (\$)',
-              ),
+        SectionTitle(
+          'Piyasa ›',
+          subtitle: 'BIST (₺) · Kripto 10 coin (\$)',
+          trailing: FilledButton.tonalIcon(
+            key: const Key('btn_open_universe_browser'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: FilledButton.tonalIcon(
-                key: const Key('btn_open_universe_browser'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                ),
-                onPressed: () => _openUniverseBrowser(context),
-                icon: const Icon(Icons.star_border_rounded, size: 17),
-                label: Text('BIST (${bistCatalog.length}) & Favoriler', style: const TextStyle(fontSize: 12)),
-              ),
-            ),
-          ],
+            onPressed: () => _openUniverseBrowser(context),
+            icon: const Icon(Icons.star_border_rounded, size: 17),
+            label: Text('BIST (${bistCatalog.length}) & Favoriler', style: const TextStyle(fontSize: 12)),
+          ),
         ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              _FilterPillChip(
+              FilterPillChip(
                 key: const Key('filter_market_all'),
                 label: 'Tümü',
                 selected: _marketFilter == _MarketListFilter.all,
                 onTap: () => setState(() => _marketFilter = _MarketListFilter.all),
               ),
               const SizedBox(width: 8),
-              _FilterPillChip(
+              FilterPillChip(
                 key: const Key('filter_market_favorites'),
                 label: '★ Favoriler',
+                semanticsLabel: 'Favoriler',
                 selected: _marketFilter == _MarketListFilter.favorites,
                 onTap: () => setState(() => _marketFilter = _MarketListFilter.favorites),
               ),
               const SizedBox(width: 8),
-              _FilterPillChip(
+              FilterPillChip(
                 key: const Key('filter_market_bist'),
                 label: 'BIST (₺)',
                 selected: _marketFilter == _MarketListFilter.bist,
                 onTap: () => setState(() => _marketFilter = _MarketListFilter.bist),
               ),
               const SizedBox(width: 8),
-              _FilterPillChip(
+              FilterPillChip(
                 key: const Key('filter_market_crypto'),
                 label: 'Kripto (\$)',
                 selected: _marketFilter == _MarketListFilter.crypto,
@@ -517,15 +550,31 @@ class _OzetScreenState extends ConsumerState<OzetScreen> {
         const Gap(10),
         if (cryptoQuotes.isEmpty && bistQuotes.isEmpty && extraLookupInstruments.isEmpty)
           EmptyNote(
-            icon: _marketFilter == _MarketListFilter.favorites ? Icons.star_outline_rounded : Icons.show_chart,
-            title: _marketFilter == _MarketListFilter.favorites
+            icon: query.isNotEmpty
+                ? Icons.search_off_rounded
+                : (_marketFilter == _MarketListFilter.favorites ? Icons.star_outline_rounded : Icons.show_chart),
+            title: _marketFilter == _MarketListFilter.favorites && query.isEmpty
                 ? 'Henüz favori varlık yok'
                 : (query.isNotEmpty ? 'Eşleşen varlık bulunamadı' : 'Fiyat verisi henüz yok'),
-            body: _marketFilter == _MarketListFilter.favorites
+            body: _marketFilter == _MarketListFilter.favorites && query.isEmpty
                 ? 'Hisse veya kripto satırındaki yıldız (☆) simgesine dokunarak ya da BIST Kataloğu üzerinden favori ekleyin.'
                 : (query.isNotEmpty
                     ? 'Farklı bir BIST hisse kodu (ör. THYAO, FROTO) veya listedeki 10 kriptodan birini deneyin.'
                     : 'Tarama başlatabilir veya BIST Kataloğu üzerinden grafik açmadan tekil hisse fiyatına bakabilirsiniz.'),
+            action: query.isNotEmpty
+                ? OutlinedButton.icon(
+                    key: const Key('btn_ozet_clear_market_search'),
+                    onPressed: () => ref.read(searchQueryProvider.notifier).state = '',
+                    icon: const Icon(Icons.clear, size: 16),
+                    label: const Text('Aramayı Temizle'),
+                  )
+                : (_marketFilter == _MarketListFilter.favorites
+                    ? FilledButton.tonalIcon(
+                        onPressed: () => _openUniverseBrowser(context),
+                        icon: const Icon(Icons.star_border_rounded, size: 16),
+                        label: const Text('Varlık Kataloğu'),
+                      )
+                    : null),
           )
         else
           Card(
@@ -711,26 +760,41 @@ class _PhantomHeroSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          key: const Key('btn_hero_budget_selector'),
-          onTap: onSelectBudget,
-          borderRadius: BorderRadius.circular(10),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Portföy Bütçesi · ${alloc.appetite.label} Risk',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.textDim),
+        Semantics(
+          button: true,
+          label: 'Portföy Bütçesi, ${alloc.appetite.label} Risk. Bütçe ve riski düzenle',
+          excludeSemantics: true,
+          child: InkWell(
+            key: const Key('btn_hero_budget_selector'),
+            onTap: onSelectBudget,
+            borderRadius: BorderRadius.circular(10),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                widthFactor: 1.0,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Portföy Bütçesi · ${alloc.appetite.label} Risk',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.textDim),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: p.textDim),
+                    ],
+                  ),
                 ),
-                const SizedBox(width: 4),
-                Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: p.textDim),
-              ],
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 2),
         Text(
           Fmt.currencyTry(budget),
           style: TextStyle(
@@ -805,11 +869,18 @@ class _PhantomCashCapsule extends StatelessWidget {
     final riskFraction =
         alloc.appetite.maxTotalRiskPct <= 0 ? 0.0 : alloc.totalOpenRiskPct / alloc.appetite.maxTotalRiskPct;
 
-    return InkWell(
-      key: const Key('phantom_cash_capsule'),
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
+    return Semantics(
+      button: true,
+      label: 'Nakit Koruma ${Fmt.currencyTry(cashTry)}, yüzde ${cashPct.round()}. '
+          'Günlük limit ${Fmt.currencyTry(breakdown.dailyLimitTry)}, '
+          'açık risk ${Fmt.pct(alloc.totalOpenRiskPct, decimals: 2)} / ${Fmt.pct(alloc.appetite.maxTotalRiskPct)}. '
+          'Bütçe ve risk ayarlarını düzenle',
+      excludeSemantics: true,
+      child: InkWell(
+        key: const Key('phantom_cash_capsule'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
           color: p.card,
@@ -889,7 +960,8 @@ class _PhantomCashCapsule extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ),
+  );
   }
 }
 
@@ -918,66 +990,81 @@ class _PhantomSignalRow extends StatelessWidget {
         ? OrderSizingPlan.fromSignal(signal: signal, allocatedTry: allocatedTry, usdTryRate: usdTryRate)
         : null;
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          children: [
-            SymbolAvatarBadge(instrument: signal.instrument, size: 40),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+    return Semantics(
+      button: true,
+      label: '${signal.instrument.short}, ${horizon.label}, '
+          'fiyat ${Fmt.priceWithCurrency(price, signal.instrument.market)}, '
+          'hedef ${Fmt.pct(pctToT2, decimals: 1, signed: true)}. Kurulum detayını aç',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Row(
+              children: [
+                SymbolAvatarBadge(instrument: signal.instrument, size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        signal.instrument.short,
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            signal.instrument.short,
+                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                          ),
+                          Tag(horizon.label, color: p.accent),
+                        ],
                       ),
-                      Tag(horizon.label, color: p.accent),
+                      Text(
+                        plan != null
+                            ? '${Fmt.currencyTry(plan.allocatedTry)} · ${plan.qtyBuyLabel()} AL · H2 ${plan.qtyT2Label()} sat'
+                            : '${signal.strategy.label} · Skor ${signal.confidence.total}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: plan != null ? p.profit : p.textDim,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: GunduzTheme.tabularFigures,
+                        ),
+                      ),
                     ],
                   ),
-                  Text(
-                    plan != null
-                        ? '${Fmt.currencyTry(plan.allocatedTry)} · ${plan.qtyBuyLabel()} AL · H2 ${plan.qtyT2Label()} sat'
-                        : '${signal.strategy.label} · Skor ${signal.confidence.total}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: plan != null ? p.profit : p.textDim, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  Fmt.priceWithCurrency(price, signal.instrument.market),
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
                 ),
-                Text(
-                  'Hedef ${Fmt.pct(pctToT2, decimals: 1, signed: true)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: p.profit,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+                const SizedBox(width: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      Fmt.priceWithCurrency(price, signal.instrument.market),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    Text(
+                      'Hedef ${Fmt.pct(pctToT2, decimals: 1, signed: true)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: p.profit,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -995,6 +1082,7 @@ class _BudgetRiskSheet extends ConsumerStatefulWidget {
 
 class _BudgetRiskSheetState extends ConsumerState<_BudgetRiskSheet> {
   late final TextEditingController _budgetCtrl;
+  String? _errorText;
 
   @override
   void initState() {
@@ -1011,7 +1099,11 @@ class _BudgetRiskSheetState extends ConsumerState<_BudgetRiskSheet> {
 
   void _applyTypedBudget() {
     final parsed = parseTryInput(_budgetCtrl.text);
-    if (parsed == null) return;
+    if (parsed == null || parsed < 1000) {
+      setState(() => _errorText = 'En az ₺1.000 geçerli bir tutar girin');
+      return;
+    }
+    setState(() => _errorText = null);
     widget.controller.updateBudget(parsed);
     Navigator.of(context).pop();
   }
@@ -1047,18 +1139,27 @@ class _BudgetRiskSheetState extends ConsumerState<_BudgetRiskSheet> {
               ),
               const Gap(8),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: TextField(
                       key: const Key('input_custom_budget_try'),
                       controller: _budgetCtrl,
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      textInputAction: TextInputAction.done,
+                      onChanged: (_) {
+                        if (_errorText != null) {
+                          setState(() => _errorText = null);
+                        }
+                      },
                       onSubmitted: (_) => _applyTypedBudget(),
                       decoration: InputDecoration(
                         labelText: 'Portföy Bütçesi (₺)',
                         prefixText: '₺ ',
+                        hintText: 'Örn. 200000',
+                        helperText: 'En az ₺1.000 · Sadece Spot',
+                        errorText: _errorText,
                         isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                     ),
                   ),
@@ -1081,6 +1182,9 @@ class _BudgetRiskSheetState extends ConsumerState<_BudgetRiskSheet> {
                       selected: (s.budgetAmount - amt).abs() < 1,
                       onSelected: (_) {
                         _budgetCtrl.text = amt.round().toString();
+                        if (_errorText != null) {
+                          setState(() => _errorText = null);
+                        }
                         widget.controller.updateBudget(amt);
                       },
                     ),
@@ -1099,14 +1203,17 @@ class _BudgetRiskSheetState extends ConsumerState<_BudgetRiskSheet> {
               const Gap(14),
               Text('Risk İştahı', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.textDim)),
               const Gap(6),
-              SegmentedButton<RiskAppetite>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final app in RiskAppetite.values)
-                    ButtonSegment<RiskAppetite>(value: app, label: Text(app.label)),
-                ],
-                selected: {s.riskAppetite},
-                onSelectionChanged: (sel) => widget.controller.updateRiskAppetite(sel.first),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SegmentedButton<RiskAppetite>(
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final app in RiskAppetite.values)
+                      ButtonSegment<RiskAppetite>(value: app, label: Text(app.label)),
+                  ],
+                  selected: {s.riskAppetite},
+                  onSelectionChanged: (sel) => widget.controller.updateRiskAppetite(sel.first),
+                ),
               ),
             ],
           ),
@@ -1141,72 +1248,95 @@ class _PhantomQuoteRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 9),
       child: Row(
         children: [
-          SymbolAvatarBadge(instrument: quote.instrument, size: 38),
-          const SizedBox(width: 12),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        quote.instrument.short,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                      ),
+            child: MergeSemantics(
+              child: Row(
+                children: [
+                  SymbolAvatarBadge(instrument: quote.instrument, size: 38),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                quote.instrument.short,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            if (quote.isStale) ...[
+                              const SizedBox(width: 4),
+                              Semantics(
+                                label: 'Bayat veri',
+                                child: Icon(Icons.warning_amber_rounded, size: 13, color: p.coral),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Text(
+                          quote.instrument.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: p.textDim),
+                        ),
+                      ],
                     ),
-                    if (quote.isStale) ...[
-                      const SizedBox(width: 4),
-                      Icon(Icons.warning_amber_rounded, size: 13, color: p.coral),
+                  ),
+                  const SizedBox(width: 10),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        Fmt.priceWithCurrency(quote.lastPrice, quote.instrument.market),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ExcludeSemantics(
+                            child: Icon(
+                              up ? Icons.arrow_upward : (down ? Icons.arrow_downward : Icons.remove),
+                              size: 12,
+                              color: color,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            Fmt.pct(chg, decimals: 2, signed: true),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: color,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
-                  ],
-                ),
-                Text(
-                  quote.instrument.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: p.textDim),
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                Fmt.priceWithCurrency(quote.lastPrice, quote.instrument.market),
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-              Text(
-                Fmt.pct(chg, decimals: 2, signed: true),
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: color,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
           ),
           if (showFavoriteButton) ...[
             const SizedBox(width: 4),
             IconButton(
               key: Key('btn_fav_${quote.instrument.symbol}'),
               onPressed: onToggleFavorite,
-              tooltip: isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle',
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              tooltip: isFavorite ? '${quote.instrument.short} favorilerden çıkar' : '${quote.instrument.short} favorilere ekle',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               padding: EdgeInsets.zero,
               icon: Icon(
                 isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
                 size: 20,
-                color: isFavorite ? Colors.amber : p.textDim,
+                color: isFavorite ? p.star : p.textDim,
               ),
             ),
           ],
@@ -1233,51 +1363,55 @@ class _UpdateBanner extends StatelessWidget {
         ? 'Pusula ${rel.version.label} güncellemesi hazır${rel.sizeLabel.isNotEmpty ? ' (${rel.sizeLabel})' : ''}'
         : 'Yeni uygulama güncellemesi hazır';
 
-    return Container(
-      key: const Key('banner_app_update'),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: p.accentSoft,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: p.accent.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.system_update_outlined, size: 18, color: p.accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.accent),
-                ),
-              ),
-              if (!downloading)
-                FilledButton(
-                  key: const Key('btn_banner_update_now'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: Container(
+        key: const Key('banner_app_update'),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: p.accentSoft,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: p.accent.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                ExcludeSemantics(child: Icon(Icons.system_update_outlined, size: 18, color: p.accent)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: p.accent),
                   ),
-                  onPressed: onDownload,
-                  child: Text(permNeeded ? 'Tekrar Dene' : 'Güncelle'),
                 ),
-            ],
-          ),
-          if (updateState.message != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              updateState.message!,
-              style: TextStyle(fontSize: 12, color: p.text, height: 1.3),
+                if (!downloading)
+                  FilledButton(
+                    key: const Key('btn_banner_update_now'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                    onPressed: onDownload,
+                    child: Text(permNeeded ? 'Tekrar Dene' : 'Güncelle'),
+                  ),
+              ],
             ),
+            if (updateState.message != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                updateState.message!,
+                style: TextStyle(fontSize: 12, color: p.text, height: 1.3),
+              ),
+            ],
+            if (downloading) ...[
+              const SizedBox(height: 8),
+              MeterBar(fraction: updateState.downloadProgress ?? 0.0, color: p.accent),
+            ],
           ],
-          if (downloading) ...[
-            const SizedBox(height: 8),
-            MeterBar(fraction: updateState.downloadProgress ?? 0.0, color: p.accent),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -1407,47 +1541,16 @@ class _ScanSummaryCard extends StatelessWidget {
                 style: TextStyle(fontSize: 12, color: p.coral, fontWeight: FontWeight.w600),
               ),
             ],
+            if (scan.noData) ...[
+              const Gap(10),
+              FilledButton.tonalIcon(
+                key: const Key('btn_scan_retry'),
+                onPressed: state.isLoading ? null : onScan,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: Text(state.isLoading ? 'Taranıyor…' : 'Tekrar Tara'),
+              ),
+            ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _FilterPillChip extends StatelessWidget {
-  const _FilterPillChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = PusulaPalette.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? p.accentSoft : p.card,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? p.accent : p.border.withValues(alpha: 0.7),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: selected ? p.accent : p.text,
-          ),
         ),
       ),
     );
@@ -1489,6 +1592,33 @@ class _CatalogLookupRowState extends State<_CatalogLookupRow> {
     final p = PusulaPalette.of(context);
     final currSymbol = Fmt.currencySymbol(widget.instrument.market);
 
+    final fetchBtn = FilledButton.tonal(
+      key: Key('btn_fetch_quote_${widget.instrument.symbol}'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      ),
+      onPressed: _loading ? null : _fetch,
+      child: _loading
+          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+          : Text('Fiyatı Gör ($currSymbol)', style: const TextStyle(fontSize: 11.5)),
+    );
+
+    final favBtn = IconButton(
+      key: Key('btn_fav_${widget.instrument.symbol}'),
+      onPressed: widget.onToggleFavorite,
+      tooltip: widget.isFavorite
+          ? '${widget.instrument.short} favorilerden çıkar'
+          : '${widget.instrument.short} favorilere ekle',
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+      padding: EdgeInsets.zero,
+      icon: Icon(
+        widget.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+        size: 20,
+        color: widget.isFavorite ? p.star : p.textDim,
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -1514,31 +1644,9 @@ class _CatalogLookupRowState extends State<_CatalogLookupRow> {
             ),
           ),
           const SizedBox(width: 8),
-          FilledButton.tonal(
-            key: Key('btn_fetch_quote_${widget.instrument.symbol}'),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 32),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            ),
-            onPressed: _loading ? null : _fetch,
-            child: _loading
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : Text('Fiyatı Gör ($currSymbol)', style: const TextStyle(fontSize: 11.5)),
-          ),
+          Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: fetchBtn)),
           const SizedBox(width: 4),
-          IconButton(
-            key: Key('btn_fav_${widget.instrument.symbol}'),
-            onPressed: widget.onToggleFavorite,
-            tooltip: widget.isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-            padding: EdgeInsets.zero,
-            icon: Icon(
-              widget.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
-              size: 20,
-              color: widget.isFavorite ? Colors.amber : p.textDim,
-            ),
-          ),
+          favBtn,
         ],
       ),
     );
@@ -1553,10 +1661,23 @@ class _UniverseBrowserSheet extends ConsumerStatefulWidget {
 }
 
 class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
+  static final RegExp _alphaNumRegex = RegExp(r'^[A-Z0-9]+$');
+
   int _tab = 0; // 0 = BIST (₺), 1 = 10 Kripto ($)
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   final Set<String> _loadingSymbols = {};
+  List<String>? _cachedCustomBist;
+  List<Instrument>? _cachedBistCatalog;
+
+  List<Instrument> _bistCatalogFor(AppSettings settings) {
+    final custom = settings.customBistSymbols;
+    if (_cachedBistCatalog != null && identical(_cachedCustomBist, custom)) {
+      return _cachedBistCatalog!;
+    }
+    _cachedCustomBist = custom;
+    return _cachedBistCatalog = buildBistCatalog(settings);
+  }
 
   @override
   void dispose() {
@@ -1582,7 +1703,7 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
     final state = ref.watch(pusulaControllerProvider);
     final controller = ref.read(pusulaControllerProvider.notifier);
     final p = PusulaPalette.of(context);
-    final bistCatalog = buildBistCatalog(state.settings);
+    final bistCatalog = _bistCatalogFor(state.settings);
 
     final bistQuotesMap = {
       for (final q in state.bistQuotes) q.instrument.symbol.toUpperCase(): q,
@@ -1613,7 +1734,7 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
     final canAddCustomBist = _tab == 0 &&
         cleanUpper.length >= 3 &&
         cleanUpper.length <= 6 &&
-        RegExp(r'^[A-Z0-9]+$').hasMatch(cleanUpper) &&
+        _alphaNumRegex.hasMatch(cleanUpper) &&
         !CryptoUniverse.contains(cleanUpper) &&
         !bistCatalog.any((ins) => ins.symbol.toUpperCase() == cleanUpper);
 
@@ -1641,14 +1762,18 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
               const SizedBox(height: 10),
               Row(
                 children: [
-                  const Expanded(
-                    child: Text(
-                      'Piyasa Kataloğu & Favoriler',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: const Text(
+                        'Piyasa Kataloğu & Favoriler',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
                     ),
                   ),
                   IconButton(
                     key: const Key('btn_close_universe_browser'),
+                    tooltip: 'Kapat',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close),
                   ),
@@ -1656,14 +1781,14 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
               ),
               Row(
                 children: [
-                  _FilterPillChip(
+                  FilterPillChip(
                     key: const Key('sheet_tab_bist'),
                     label: 'BIST (${bistCatalog.length}) · ₺',
                     selected: _tab == 0,
                     onTap: () => setState(() => _tab = 0),
                   ),
                   const SizedBox(width: 8),
-                  _FilterPillChip(
+                  FilterPillChip(
                     key: const Key('sheet_tab_crypto'),
                     label: 'Kripto (${CryptoUniverse.instruments.length}) · \$',
                     selected: _tab == 1,
@@ -1683,6 +1808,8 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
                   prefixIcon: const Icon(Icons.search, size: 19),
                   suffixIcon: _query.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Aramayı temizle',
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                           icon: const Icon(Icons.clear, size: 18),
                           onPressed: () {
                             _searchCtrl.clear();
@@ -1738,7 +1865,7 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
                       FilledButton(
                         key: const Key('btn_add_custom_bist'),
                         style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 34),
+                          minimumSize: const Size(48, 48),
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                         ),
                         onPressed: () async {
@@ -1776,9 +1903,11 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
                           final isFav = state.settings.isFavorite(symKey);
                           final isLoading = _loadingSymbols.contains(symKey);
                           final chg = quote?.changePct ?? 0.0;
-                          final chgColor = chg > 0.005
+                          final up = chg > 0.005;
+                          final down = chg < -0.005;
+                          final chgColor = up
                               ? p.profit
-                              : (chg < -0.005 ? p.loss : p.neutral);
+                              : (down ? p.loss : p.neutral);
 
                           return Padding(
                             padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1817,48 +1946,65 @@ class _UniverseBrowserSheetState extends ConsumerState<_UniverseBrowserSheet> {
                                           fontFeatures: [FontFeature.tabularFigures()],
                                         ),
                                       ),
-                                      Text(
-                                        Fmt.pct(chg, decimals: 2, signed: true),
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: chgColor,
-                                          fontFeatures: const [FontFeature.tabularFigures()],
-                                        ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ExcludeSemantics(
+                                            child: Icon(
+                                              up ? Icons.arrow_upward : (down ? Icons.arrow_downward : Icons.remove),
+                                              size: 11,
+                                              color: chgColor,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 2),
+                                          Text(
+                                            Fmt.pct(chg, decimals: 2, signed: true),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: chgColor,
+                                              fontFeatures: const [FontFeature.tabularFigures()],
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   )
                                 else
-                                  FilledButton.tonal(
-                                    key: Key('btn_sheet_fetch_${ins.symbol}'),
-                                    style: FilledButton.styleFrom(
-                                      minimumSize: const Size(0, 32),
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  Flexible(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: FilledButton.tonal(
+                                        key: Key('btn_sheet_fetch_${ins.symbol}'),
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: const Size(48, 48),
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        ),
+                                        onPressed: isLoading ? null : () => _fetchOne(controller, ins),
+                                        child: isLoading
+                                            ? const SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child: CircularProgressIndicator(strokeWidth: 2),
+                                              )
+                                            : Text(
+                                                'Fiyatı Gör (${Fmt.currencySymbol(ins.market)})',
+                                                style: const TextStyle(fontSize: 11.5),
+                                              ),
+                                      ),
                                     ),
-                                    onPressed: isLoading ? null : () => _fetchOne(controller, ins),
-                                    child: isLoading
-                                        ? const SizedBox(
-                                            width: 14,
-                                            height: 14,
-                                            child: CircularProgressIndicator(strokeWidth: 2),
-                                          )
-                                        : Text(
-                                            'Fiyatı Gör (${Fmt.currencySymbol(ins.market)})',
-                                            style: const TextStyle(fontSize: 11.5),
-                                          ),
                                   ),
                                 const SizedBox(width: 4),
                                 IconButton(
                                   key: Key('btn_sheet_fav_${ins.symbol}'),
                                   onPressed: () => controller.toggleFavorite(ins),
-                                  tooltip: isFav ? 'Favorilerden çıkar' : 'Favorilere ekle',
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                  tooltip: isFav ? '${ins.short} favorilerden çıkar' : '${ins.short} favorilere ekle',
+                                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                                   padding: EdgeInsets.zero,
                                   icon: Icon(
                                     isFav ? Icons.star_rounded : Icons.star_outline_rounded,
                                     size: 20,
-                                    color: isFav ? Colors.amber : p.textDim,
+                                    color: isFav ? p.star : p.textDim,
                                   ),
                                 ),
                               ],

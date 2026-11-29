@@ -92,10 +92,17 @@ void main() {
       expect(BistRules.isAtLimit(320, 313.75), isFalse);
     });
 
-    test('lot hesabı', () {
+    test('lot hesabı ve negatif/geçersiz giriş koruması', () {
       expect(BistRules.lotsFor(10000, 313.75), 31);
       expect(BistRules.lotsFor(100, 313.75), 0);
       expect(BistRules.lotsFor(100, 0), 0);
+      expect(BistRules.lotsFor(-1000, 50), 0);
+      expect(BistRules.lotsFor(double.nan, 50), 0);
+      expect(BistRules.lotsFor(1000, double.infinity), 0);
+      expect(BistRules.roundToTick(-10), 0.0);
+      expect(BistRules.roundToTick(double.nan), 0.0);
+      expect(BistRules.dailyLimits(0), (floor: 0.0, ceiling: 0.0));
+      expect(BistRules.isAtLimit(100, 0), isFalse);
     });
   });
 

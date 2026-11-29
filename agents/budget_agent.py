@@ -13,6 +13,7 @@ Kullanıcı Ayarı:
 
 import datetime
 import json
+import math
 import os
 
 
@@ -21,15 +22,21 @@ class BudgetError(Exception):
 
 
 def _round_qty(qty: float, price: float) -> float:
+    """Miktarı fiyat kademesine göre AŞAĞI (floor) yuvarlar; bütçe ve risk limitlerini asla aşmaz."""
+    if not math.isfinite(qty) or qty <= 0:
+        return 0.0
     if price >= 10000:
-        return round(qty, 5)
-    if price >= 100:
-        return round(qty, 4)
-    if price >= 1:
-        return round(qty, 3)
-    if price >= 0.01:
-        return round(qty, 1)
-    return float(int(qty))
+        decimals = 5
+    elif price >= 100:
+        decimals = 4
+    elif price >= 1:
+        decimals = 3
+    elif price >= 0.01:
+        decimals = 1
+    else:
+        return float(int(qty))
+    factor = 10 ** decimals
+    return math.floor(qty * factor + 1e-12) / factor
 
 
 def size_position(
@@ -44,12 +51,24 @@ def size_position(
         raise BudgetError("Geçerli bir çıkış planı (plan.json) bulunamadı")
 
     sym = str(plan["symbol"]).upper()
-    entry_plan = float(plan["entry"])
-    stop = float(plan["stop"])
-    target = float(plan["target"])
+    try:
+        entry_plan = float(plan["entry"])
+        stop = float(plan["stop"])
+        target = float(plan["target"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BudgetError(f"Plan fiyat alanları geçersiz: {exc}") from exc
+
+    if not all(math.isfinite(v) and v > 0 for v in (entry_plan, stop, target)):
+        raise BudgetError("Giriş, stop ve hedef fiyatları sıfırdan büyük sonlu sayılar olmalı")
+
+    live_val = None
+    if live_price is not None:
+        live_val = float(live_price)
+        if not math.isfinite(live_val) or live_val <= 0:
+            raise BudgetError(f"Geçersiz güncel fiyat: {live_price}")
 
     # Fiyat plan zamanından beri yükseldiyse riski daha yüksek olan güncel fiyattan ölç (day-trader-skill kuralı)
-    ref_entry = max(entry_plan, float(live_price)) if live_price and live_price > entry_plan else entry_plan
+    ref_entry = max(entry_plan, live_val) if live_val and live_val > entry_plan else entry_plan
 
     if stop >= ref_entry:
         raise BudgetError(f"Stop ({stop}) giriş fiyatının ({ref_entry}) altında değil")
@@ -62,8 +81,8 @@ def size_position(
     max_order_usd = float(config.get("max_order_usd", 4000.0))
     min_order_usd = float(config.get("min_order_usd", 5.0))
     max_loss_usd = float(config.get("max_loss_per_trade_usd", 50.0))
-    min_rr = float(config.get("min_reward_risk", 1.0))
-    fee_rate = float(config.get("fee_bps", 10.0)) / 10000.0  # 0.001 (%0.1)
+    min_rr = float(config.get("min_reward_risk", 1.2))
+    fee_rate = max(0.0, float(config.get("fee_bps", 10.0)) / 10000.0)  # 0.001 (%0.1)
 
     # Portföydeki güncel toplam bakiye ve nakit
     current_cash = float(portfolio.get("cash", budget)) if portfolio else budget
@@ -169,6 +188,8 @@ def size_position(
                 "max_loss": max_loss_at_stop,
                 "expected_profit": expected_profit_at_target,
                 "setup": plan.get("setup", "orb"),
+                "interval": plan.get("interval"),
+                "bar_start": plan.get("bar_start"),
                 "entry_time": plan.get("entry_time"),
                 "flat_by": plan.get("flat_by"),
                 "max_hold_minutes": plan.get("max_hold_minutes", 240),

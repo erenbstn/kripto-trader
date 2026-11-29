@@ -161,6 +161,7 @@ class AppUpdateService {
         _channel = channel ?? const MethodChannel('app.pusula/update');
 
   static const AppVersion fallbackVersion = AppVersion(major: 1, minor: 0, patch: 0, buildNumber: 1);
+  static const int maxApkSizeBytes = 250 * 1024 * 1024;
 
   final HttpFetcher _fetcher;
   final bool _ownsFetcher;
@@ -171,18 +172,24 @@ class AppUpdateService {
 
   static final RegExp _repoRegex = RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$');
 
-  static bool isValidGitHubRepo(String repo) => _repoRegex.hasMatch(repo.trim());
+  static bool isValidGitHubRepo(String repo) {
+    final trimmed = repo.trim();
+    return _repoRegex.hasMatch(trimmed) && !trimmed.contains('..');
+  }
 
   /// Güvenlik: Yalnızca HTTPS ve resmi GitHub alan adlarından APK indirilir.
   static bool isTrustedDownloadUri(Uri uri) {
-    if (uri.scheme != 'https') return false;
+    if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) return false;
+    if (uri.hasPort && uri.port != 443) return false;
     final h = uri.host.toLowerCase();
-    return h == 'github.com' || h == 'api.github.com' || h.endsWith('.githubusercontent.com');
+    return h == 'github.com' ||
+        h == 'api.github.com' ||
+        (h.endsWith('.githubusercontent.com') && h.length > '.githubusercontent.com'.length);
   }
 
   /// GitHub Releases JSON yanıtından sürüm ve APK dosyasını ayıklar.
   static AppReleaseInfo? parseReleaseJson(Map<String, Object?> json) {
-    if (json['draft'] == true) return null;
+    if (json['draft'] == true || json['prerelease'] == true) return null;
     final tag = '${json['tag_name'] ?? ''}'.trim();
     final name = '${json['name'] ?? ''}'.trim();
     final rawAssets = (json['assets'] as List?) ?? const [];
@@ -191,14 +198,16 @@ class AppUpdateService {
     for (final item in rawAssets) {
       if (item is! Map) continue;
       final m = item.cast<String, Object?>();
-      final assetName = '${m['name'] ?? ''}'.toLowerCase();
+      final rawName = '${m['name'] ?? ''}'.trim();
+      final assetName = rawName.toLowerCase();
       if (!assetName.endsWith('.apk')) continue;
+      if (rawName.contains('/') || rawName.contains('\\') || rawName.contains('..')) continue;
       apkAsset = m;
       if (assetName.contains('release') || assetName.contains('pusula')) break;
     }
     if (apkAsset == null) return null;
 
-    final assetName = '${apkAsset['name'] ?? ''}';
+    final assetName = '${apkAsset['name'] ?? ''}'.trim();
     final url = '${apkAsset['browser_download_url'] ?? ''}'.trim();
     final uri = Uri.tryParse(url);
     if (uri == null || !isTrustedDownloadUri(uri)) return null;
@@ -210,6 +219,7 @@ class AppUpdateService {
     if (version == null) return null;
 
     final sizeBytes = (apkAsset['size'] as num?)?.toInt() ?? 0;
+    if (sizeBytes < 0 || sizeBytes > maxApkSizeBytes) return null;
     final body = '${json['body'] ?? ''}'.trim();
     final publishedRaw = json['published_at'] as String?;
 
@@ -283,9 +293,12 @@ class AppUpdateService {
     if (_isWeb) {
       throw UnsupportedError('Web sürümünde sayfayı yenilemek yeterlidir; APK yalnızca Android içindir.');
     }
-    final uri = Uri.parse(release.downloadUrl);
-    if (!isTrustedDownloadUri(uri)) {
+    final uri = Uri.tryParse(release.downloadUrl);
+    if (uri == null || !isTrustedDownloadUri(uri)) {
       throw ArgumentError('Güvenilmeyen güncelleme bağlantısı reddedildi.');
+    }
+    if (release.sizeBytes < 0 || release.sizeBytes > maxApkSizeBytes) {
+      throw ArgumentError('APK boyutu izin verilen sınırı aşıyor.');
     }
 
     final allowed = await _channel.invokeMethod<bool>('canRequestPackageInstalls') ?? false;
@@ -299,11 +312,15 @@ class AppUpdateService {
       throw StateError('Güncelleme önbellek klasörü açılamadı.');
     }
 
-    final destPath = '$cacheDir/pusula-update.apk';
+    final normalizedDir = cacheDir.replaceAll(RegExp(r'[/\\]+$'), '');
+    final destPath = '$normalizedDir/pusula-update.apk';
     final savedPath = await downloadApkToFile(
       uri: uri,
       destinationPath: destPath,
       onProgress: onProgress,
+      expectedSizeBytes: release.sizeBytes > 0 ? release.sizeBytes : null,
+      maxSizeBytes: maxApkSizeBytes,
+      isTrustedUri: isTrustedDownloadUri,
     );
     await _channel.invokeMethod<bool>('installApk', {'path': savedPath});
     return UpdateStatus.readyToInstall;

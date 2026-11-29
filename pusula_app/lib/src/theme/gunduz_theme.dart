@@ -47,6 +47,7 @@ class PusulaPalette {
     required this.profit,
     required this.loss,
     required this.neutral,
+    required this.star,
   });
 
   final bool isDark;
@@ -64,6 +65,7 @@ class PusulaPalette {
   final Color profit;
   final Color loss;
   final Color neutral;
+  final Color star;
 
   static const PusulaPalette light = PusulaPalette._(
     isDark: false,
@@ -73,12 +75,13 @@ class PusulaPalette {
     border: GunduzColors.border,
     text: GunduzColors.textPrimary,
     textDim: GunduzColors.textSecondary,
-    accent: GunduzColors.accent,
+    accent: Color(0xFF503FD0),
     accentSoft: Color(0xFFECE9FB),
-    coral: GunduzColors.coral,
-    profit: GunduzColors.profitGreen,
-    loss: GunduzColors.lossRed,
-    neutral: GunduzColors.neutralSlate,
+    coral: Color(0xFFA2350E),
+    profit: Color(0xFF0A6C3D),
+    loss: Color(0xFFB0192A),
+    neutral: Color(0xFF525866),
+    star: Color(0xFF92400E),
   );
 
   static const PusulaPalette dark = PusulaPalette._(
@@ -93,8 +96,9 @@ class PusulaPalette {
     accentSoft: Color(0xFF231F38),
     coral: Color(0xFF38BDF8),
     profit: Color(0xFF26D07C),
-    loss: Color(0xFFF2545B),
-    neutral: Color(0xFF8E8E99),
+    loss: Color(0xFFFF6B72),
+    neutral: Color(0xFF9A9AA6),
+    star: Color(0xFFFBBF24),
   );
 
   static PusulaPalette of(BuildContext context) =>
@@ -121,12 +125,34 @@ class GunduzTheme {
   const GunduzTheme._();
 
   static const double cardRadius = 20.0;
+  static const double inputRadius = 14.0;
+  static const List<FontFeature> tabularFigures = [FontFeature.tabularFigures()];
+
+  static BorderSide cardBorderSide(PusulaPalette p) => BorderSide(
+        color: p.isDark ? p.border.withValues(alpha: 0.55) : p.border,
+        width: 1,
+      );
+
+  static BoxDecoration cardDecoration(PusulaPalette p, {double radius = cardRadius}) => BoxDecoration(
+        color: p.card,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.fromBorderSide(cardBorderSide(p)),
+        boxShadow: p.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+      );
 
   static ThemeData light() => _build(PusulaPalette.light);
   static ThemeData dark() => _build(PusulaPalette.dark);
 
   static ThemeData _build(PusulaPalette p) {
-    final primaryAccent = p.isDark ? p.accent : GunduzColors.accent;
+    final primaryAccent = p.accent;
     final onPrimaryColor = p.isDark ? const Color(0xFF08080A) : Colors.white;
     final scheme = (p.isDark ? const ColorScheme.dark() : const ColorScheme.light()).copyWith(
       primary: primaryAccent,
@@ -144,6 +170,7 @@ class GunduzTheme {
       outline: p.border,
       outlineVariant: p.border,
       error: p.loss,
+      onError: onPrimaryColor,
     );
 
     final base = ThemeData(
@@ -171,12 +198,30 @@ class GunduzTheme {
       ),
       cardTheme: CardThemeData(
         color: p.card,
-        elevation: 0,
+        elevation: p.isDark ? 0 : 0.6,
+        shadowColor: Colors.black.withValues(alpha: 0.08),
         margin: EdgeInsets.zero,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(cardRadius),
-          side: BorderSide(color: p.isDark ? p.border.withValues(alpha: 0.55) : p.border, width: 1),
+          side: cardBorderSide(p),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        isDense: true,
+        filled: true,
+        fillColor: p.isDark ? p.subtle.withValues(alpha: 0.45) : p.card,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(inputRadius),
+          borderSide: BorderSide(color: p.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(inputRadius),
+          borderSide: BorderSide(color: p.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(inputRadius),
+          borderSide: BorderSide(color: p.accent, width: 1.5),
         ),
       ),
       dividerTheme: DividerThemeData(color: p.border, thickness: 1, space: 1),
@@ -209,7 +254,8 @@ class GunduzTheme {
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
-          visualDensity: VisualDensity.compact,
+          minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
+          tapTargetSize: MaterialTapTargetSize.padded,
           textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           side: WidgetStatePropertyAll(BorderSide(color: p.border)),
           backgroundColor: WidgetStateProperty.resolveWith(
@@ -241,7 +287,8 @@ class GunduzTheme {
         style: FilledButton.styleFrom(
           backgroundColor: primaryAccent,
           foregroundColor: onPrimaryColor,
-          minimumSize: const Size(48, 44),
+          minimumSize: const Size(48, 48),
+          tapTargetSize: MaterialTapTargetSize.padded,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
         ),
@@ -249,7 +296,8 @@ class GunduzTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: p.accent,
-          minimumSize: const Size(48, 44),
+          minimumSize: const Size(48, 48),
+          tapTargetSize: MaterialTapTargetSize.padded,
           side: BorderSide(color: p.border),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -258,6 +306,8 @@ class GunduzTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: p.accent,
+          minimumSize: const Size(48, 48),
+          tapTargetSize: MaterialTapTargetSize.padded,
           textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
         ),
       ),
@@ -298,9 +348,11 @@ class DisclaimerBanner extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 1),
-              child: Icon(Icons.info_outline, size: 16, color: p.coral),
+            ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(Icons.info_outline, size: 16, color: p.coral),
+              ),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -368,7 +420,9 @@ class DataProvenanceBadge extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(isStale ? Icons.warning_amber_rounded : Icons.schedule, size: 13, color: color),
+        ExcludeSemantics(
+          child: Icon(isStale ? Icons.warning_amber_rounded : Icons.schedule, size: 13, color: color),
+        ),
         const SizedBox(width: 4),
         Flexible(
           child: Text(
@@ -378,6 +432,7 @@ class DataProvenanceBadge extends StatelessWidget {
               fontSize: 11,
               fontWeight: isStale ? FontWeight.w700 : FontWeight.w500,
               color: color,
+              fontFeatures: GunduzTheme.tabularFigures,
             ),
           ),
         ),
@@ -404,6 +459,27 @@ class SignedMetricChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
+    if (!value.isFinite) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: p.neutral.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: p.neutral.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExcludeSemantics(child: Icon(Icons.remove, size: 12, color: p.neutral)),
+            const SizedBox(width: 3),
+            Text(
+              '— (Veri yok)',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: p.neutral),
+            ),
+          ],
+        ),
+      );
+    }
     final isPositive = value > 0;
     final isNegative = value < 0;
     final sign = isPositive ? '+' : (isNegative ? '-' : '±');
@@ -421,15 +497,25 @@ class SignedMetricChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            isPositive ? Icons.arrow_upward : (isNegative ? Icons.arrow_downward : Icons.remove),
-            size: 12,
-            color: color,
+          ExcludeSemantics(
+            child: Icon(
+              isPositive ? Icons.arrow_upward : (isNegative ? Icons.arrow_downward : Icons.remove),
+              size: 12,
+              color: color,
+            ),
           ),
           const SizedBox(width: 3),
-          Text(
-            '$sign$prefix$absStr$suffix ($statusWord)',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color),
+          Flexible(
+            child: Text(
+              '$sign$prefix$absStr$suffix ($statusWord)',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: color,
+                fontFeatures: GunduzTheme.tabularFigures,
+              ),
+            ),
           ),
         ],
       ),

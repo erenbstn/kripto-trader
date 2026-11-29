@@ -30,8 +30,8 @@ class WilsonInterval {
     final halfWidth = (z * math.sqrt((p * (1.0 - p)) / n + z2 / (4.0 * n * n))) / denom;
 
     return WilsonInterval(
-      low: (center - halfWidth).clamp(0.0, 1.0),
-      high: (center + halfWidth).clamp(0.0, 1.0),
+      low: wins <= 0 ? 0.0 : (center - halfWidth).clamp(0.0, 1.0),
+      high: wins >= total ? 1.0 : (center + halfWidth).clamp(0.0, 1.0),
     );
   }
 }
@@ -45,6 +45,7 @@ class StrategyPerformanceStats {
     required this.winCount,
     required this.winRate,
     required this.avgR,
+    this.stdDevR = 0.0,
     required this.wilson95Low,
     required this.wilson95High,
     required this.observationNoteTr,
@@ -56,9 +57,15 @@ class StrategyPerformanceStats {
   final int winCount;
   final double winRate;
   final double avgR;
+
+  /// Gerçekleşen R değerlerinin örneklem standart sapması (`n <= 1` ise `0.0`).
+  final double stdDevR;
   final double wilson95Low;
   final double wilson95High;
   final String observationNoteTr;
+
+  /// Ortalama R için standart hata (`n > 0` ise `stdDevR / sqrt(n)`).
+  double get avgRStandardError => closedCount > 1 ? stdDevR / math.sqrt(closedCount) : 0.0;
 
   /// Kısıt 9: En az 30 kapanmış sinyal birikmeden parametre değiştirilemez.
   bool get isEligibleForTuning => closedCount >= kMinClosedSignalsForTuning;
@@ -109,12 +116,16 @@ class StrategyParameters {
         'enabledInSideways': enabledInSideways,
       };
 
-  static StrategyParameters fromJson(Map<String, Object?> j) => StrategyParameters(
-        minConfidenceScore: (j['minConfidenceScore'] as num?)?.toInt() ?? 55,
-        minVolumeRatio: (j['minVolumeRatio'] as num?)?.toDouble() ?? 1.15,
-        atrStopMultiplier: (j['atrStopMultiplier'] as num?)?.toDouble() ?? 1.5,
-        enabledInSideways: (j['enabledInSideways'] as bool?) ?? true,
-      );
+  static StrategyParameters fromJson(Map<String, Object?> j) {
+    final rawVol = (j['minVolumeRatio'] as num?)?.toDouble();
+    final rawAtr = (j['atrStopMultiplier'] as num?)?.toDouble();
+    return StrategyParameters(
+      minConfidenceScore: ((j['minConfidenceScore'] as num?)?.toInt() ?? 55).clamp(0, 100),
+      minVolumeRatio: (rawVol != null && rawVol.isFinite && rawVol > 0) ? rawVol : 1.15,
+      atrStopMultiplier: (rawAtr != null && rawAtr.isFinite && rawAtr > 0) ? rawAtr : 1.5,
+      enabledInSideways: (j['enabledInSideways'] as bool?) ?? true,
+    );
+  }
 }
 
 /// Sürümlü ve geri alınabilir strateji yapılandırma kaydı (DEVIR.md Faz 6.2).
@@ -211,8 +222,9 @@ class MemoryStrategyVersionStore implements StrategyVersionStore {
     if (current.parentVersion != null) {
       return rollbackToVersion(current.parentVersion!);
     }
-    if (_history.length >= 2) {
-      final prev = _history[_history.length - 2];
+    final curIdx = _history.indexWhere((v) => v.version == current.version);
+    if (curIdx > 0) {
+      final prev = _history[curIdx - 1];
       _activeVersion = prev.version;
       return prev;
     }
@@ -225,6 +237,15 @@ class MemoryStrategyVersionStore implements StrategyVersionStore {
     if (idx < 0) return null;
     _activeVersion = _history[idx].version;
     return _history[idx];
+  }
+
+  /// Tüm strateji sürüm geçmişini sıfırlayıp taban sürüme döner.
+  Future<void> clear() async {
+    final base = StrategyVersionRecord.baseline();
+    _history
+      ..clear()
+      ..add(base);
+    _activeVersion = base.version;
   }
 }
 
@@ -269,12 +290,20 @@ class StrategyOptimizer {
     List<SignalRecord> closedSignals, {
     MarketRegime? regime,
   }) {
-    final n = closedSignals.length;
-    final wins = closedSignals.where((s) => (s.realizedR ?? 0.0) > 0).length;
+    final validR = [
+      for (final s in closedSignals)
+        if (s.realizedR != null && s.realizedR!.isFinite) s.realizedR!,
+    ];
+    final n = validR.length;
+    final wins = validR.where((r) => r > 0).length;
     final winRate = n == 0 ? 0.0 : wins / n;
-    final avgR = n == 0
-        ? 0.0
-        : closedSignals.fold<double>(0.0, (a, b) => a + (b.realizedR ?? 0.0)) / n;
+    final avgR = n == 0 ? 0.0 : validR.fold<double>(0.0, (a, b) => a + b) / n;
+    var sqDiff = 0.0;
+    for (final r in validR) {
+      final d = r - avgR;
+      sqDiff += d * d;
+    }
+    final stdDevR = n > 1 ? math.sqrt(sqDiff / (n - 1)) : 0.0;
     final wilson = WilsonInterval.compute95(wins: wins, total: n);
 
     final lowPct = (wilson.low * 100).toStringAsFixed(1).replaceAll('.', ',');
@@ -299,6 +328,7 @@ class StrategyOptimizer {
       winCount: wins,
       winRate: winRate,
       avgR: avgR,
+      stdDevR: stdDevR,
       wilson95Low: wilson.low,
       wilson95High: wilson.high,
       observationNoteTr: note,
@@ -310,7 +340,7 @@ class StrategyOptimizer {
   Future<StrategyOptimizationProposal> evaluate({bool autoApplyIfEligible = false}) async {
     final current = await versionStore.active();
     final all = await journalStore.allSignals();
-    final closed = [for (final s in all) if (s.isClosed && s.realizedR != null) s];
+    final closed = [for (final s in all) if (s.isClosed && s.realizedR != null && s.realizedR!.isFinite) s];
 
     final statsByStrategy = <SetupType, StrategyPerformanceStats>{};
     final statsByRegime = <(SetupType, MarketRegime), StrategyPerformanceStats>{};

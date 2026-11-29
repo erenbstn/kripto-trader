@@ -85,6 +85,23 @@ void main() {
       final old = run(engineAt(nextWeek), bars, ins: thy, iv: BarInterval.d1, fetchedAt: nextWeek);
       expect(old.stage, FunnelStage.data);
     });
+
+    test('30 mumdan az seri FunnelStage.data olarak reddedilir ve RSS HTML etiketleri temizlenir', () {
+      final fewBars = bullBreakoutBars(lastBarClose: lastClose, interval: BarInterval.h1).sublist(100);
+      final eval = run(engineAt(now), fewBars);
+      expect(eval.approved, isFalse);
+      expect(eval.stage, FunnelStage.data);
+      expect(eval.reason, contains('20/30'));
+
+      const xml = '<rss><channel><item><title>&lt;b&gt;Solana&lt;/b&gt; &amp; partner &apos;hacked&apos;</title>'
+          '<description><p>Solana network exploited</p></description></item></channel></rss>';
+      final parsed = NewsAnalyzer.parseSimpleRss('Test', xml);
+      expect(parsed.length, 1);
+      expect(parsed.single.title, "Solana & partner 'hacked'");
+      expect(parsed.single.summary, 'Solana network exploited');
+      final rep = const NewsAnalyzer().evaluateHeadlines(sol, parsed);
+      expect(rep.veto, isTrue);
+    });
   });
 
   group('Kurulum kalitesi süzgeci', () {

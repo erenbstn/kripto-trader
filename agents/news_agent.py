@@ -11,9 +11,14 @@ import datetime
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from .market_data import UA, normalize_symbol
+
+MAX_FNG_BYTES = 256 * 1024
+MAX_RSS_BYTES = 2 * 1024 * 1024
 
 RSS_FEEDS = [
     ("CoinTelegraph", "https://cointelegraph.com/rss"),
@@ -49,16 +54,49 @@ COIN_NAMES = {
 }
 
 
+def _http_get_bytes(url: str, timeout: int, max_bytes: int) -> bytes:
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise ValueError("Güvensiz URL protokolü reddedildi")
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        final_url = getattr(resp, "geturl", lambda: url)()
+        if isinstance(final_url, str):
+            final_scheme = urllib.parse.urlsplit(final_url).scheme.lower()
+            if final_scheme and final_scheme != "https":
+                raise ValueError("Güvensiz yönlendirme reddedildi")
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("Yanıt boyutu sınırı aşıldı")
+        return data
+
+
+def _safe_parse_rss_xml(xml_bytes: bytes) -> ET.Element:
+    """DTD, ENTITY ve dış varlık bildirimlerini reddederek XXE/Billion-Laughs saldırılarını engeller."""
+    if len(xml_bytes) > MAX_RSS_BYTES:
+        raise ValueError("RSS yanıtı izin verilen sınırı aşıyor")
+
+    def _reject(*_args, **_kwargs):
+        raise ValueError("XML DTD veya varlık bildirimi güvenlik nedeniyle reddedildi")
+
+    validator = expat.ParserCreate()
+    validator.StartDoctypeDeclHandler = _reject
+    validator.EntityDeclHandler = _reject
+    validator.UnparsedEntityDeclHandler = _reject
+    validator.NotationDeclHandler = _reject
+    validator.ExternalEntityRefHandler = lambda *_args: (_reject() or 0)
+    validator.Parse(xml_bytes, True)
+    return ET.fromstring(xml_bytes)
+
+
 def fetch_fear_and_greed(timeout: int = 8) -> dict:
     """Kripto Korku ve Açgözlülük Endeksini döndürür (0-100)."""
     try:
-        req = urllib.request.Request(FNG_URL, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            doc = json.loads(resp.read().decode("utf-8", "replace"))
-            data = (doc.get("data") or [{}])[0]
-            val = int(data.get("value") or 50)
-            cls = data.get("value_classification") or "Neutral"
-            return {"value": val, "classification": cls}
+        raw = _http_get_bytes(FNG_URL, timeout=timeout, max_bytes=MAX_FNG_BYTES)
+        doc = json.loads(raw.decode("utf-8", "replace"))
+        data = (doc.get("data") or [{}])[0]
+        val = int(data.get("value") or 50)
+        cls = data.get("value_classification") or "Neutral"
+        return {"value": val, "classification": cls}
     except Exception:
         return {"value": 50, "classification": "Neutral"}
 
@@ -67,10 +105,8 @@ def _fetch_rss_items(timeout: int = 8) -> list:
     items = []
     for source_name, url in RSS_FEEDS:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                xml_bytes = resp.read()
-            root = ET.fromstring(xml_bytes)
+            xml_bytes = _http_get_bytes(url, timeout=timeout, max_bytes=MAX_RSS_BYTES)
+            root = _safe_parse_rss_xml(xml_bytes)
             for it in list(root.iter("item"))[:25]:
                 title = ""
                 desc = ""

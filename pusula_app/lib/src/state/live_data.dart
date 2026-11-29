@@ -29,7 +29,7 @@ class LiveMarketQuote {
 /// CORS kısıtlamasına takılmamak için önce yerel PC köprüsünü (127.0.0.1:8787) dener.
 class PusulaHttpFetcher implements HttpFetcher {
   PusulaHttpFetcher({NetworkHttpFetcher? delegate})
-      : _delegate = delegate ?? NetworkHttpFetcher(sendUserAgent: !kIsWeb);
+      : _delegate = delegate ?? NetworkHttpFetcher(sendUserAgent: !kIsWeb, allowLoopbackHttp: kIsWeb);
 
   final NetworkHttpFetcher _delegate;
 
@@ -45,7 +45,7 @@ class PusulaHttpFetcher implements HttpFetcher {
     Map<String, String>? headers,
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    if (kIsWeb && _corsRestrictedWebHosts.contains(uri.host)) {
+    if (kIsWeb && uri.scheme == 'https' && _corsRestrictedWebHosts.contains(uri.host)) {
       final proxyUri = Uri.parse(
         'http://127.0.0.1:8787/proxy?url=${Uri.encodeComponent(uri.toString())}',
       );
@@ -59,6 +59,70 @@ class PusulaHttpFetcher implements HttpFetcher {
   }
 
   void close() => _delegate.close();
+}
+
+/// Yaşam döngüsü yönetilen [MarketDataService] + isteğe bağlı HTTP istemci demeti.
+class MarketDataServiceBundle {
+  const MarketDataServiceBundle({
+    required this.service,
+    this.fetcher,
+  });
+
+  final MarketDataService service;
+  final PusulaHttpFetcher? fetcher;
+
+  void close() => fetcher?.close();
+}
+
+/// Test enjeksiyonu veya gerçek ağ sağlayıcılarıyla [MarketDataService] kurar.
+MarketDataServiceBundle createMarketDataService({
+  required CandleCache cache,
+  required Clock clock,
+  MarketDataService Function()? dataServiceFactory,
+  Duration limiterMinGap = const Duration(milliseconds: 350),
+}) {
+  if (dataServiceFactory != null) {
+    return MarketDataServiceBundle(service: dataServiceFactory());
+  }
+  final fetcher = PusulaHttpFetcher();
+  final service = MarketDataService(
+    providers: [BinanceProvider(fetcher), YahooProvider(fetcher), IsYatirimProvider(fetcher)],
+    cache: cache,
+    limiter: RateLimiter(minGap: limiterMinGap, clock: clock),
+    clock: clock,
+  );
+  return MarketDataServiceBundle(service: service, fetcher: fetcher);
+}
+
+/// Kapanmış mum serisinden [LiveMarketQuote] türetir (tarama ve tekli fiyat sorgusu tarafından ortak kullanılır).
+LiveMarketQuote? quoteFromCandleSeries(
+  Instrument instrument,
+  CandleSeries? series, {
+  required DateTime now,
+}) {
+  if (series == null || series.closed.isEmpty) return null;
+  final isBist = instrument.market == Market.bist;
+  final c = series.closed;
+  final double ref;
+  if (isBist) {
+    // Gün içi fiyat varsa son kapanmış güne, yoksa bir önceki güne göre değişim.
+    final hasIntraday = series.forming != null;
+    ref = hasIntraday ? c.last.close : (c.length >= 2 ? c[c.length - 2].close : c.last.close);
+  } else {
+    // 24 saat önceki kapanışa göre değişim (yeterli mum yoksa eldeki en eski mum).
+    ref = c.length > 24 ? c[c.length - 25].close : c.first.close;
+  }
+
+  return LiveMarketQuote(
+    instrument: instrument,
+    lastPrice: series.lastPrice,
+    changePct: ref > 0 ? (series.lastPrice / ref - 1.0) * 100.0 : 0.0,
+    sourceLabel: isBist
+        ? (series.source == 'isyatirim' ? 'İş Yatırım (gün sonu)' : 'Yahoo Finance')
+        : (series.source == 'yahoo' ? 'Yahoo Finance' : 'Binance Spot'),
+    ageMinutes: series.ageAt(now).inMinutes.clamp(0, 99999),
+    isStale: series.stale,
+  );
 }
 
 /// Canlı izlenen BIST hisseleri (likiditesi en yüksek çekirdek liste). Rejim referansı XU100 ayrıca okunur.

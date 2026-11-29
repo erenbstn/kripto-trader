@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,7 +19,7 @@ Future<void> main() async {
   try {
     storage = await StorageBundle.open();
   } catch (e) {
-    debugPrint('Pusula yerel depo açılamadı, bellek deposuna geçiliyor: $e');
+    debugPrint('Pusula yerel depo açılamadı, bellek deposuna geçiliyor (${e.runtimeType})');
     storage = StorageBundle.inMemory();
   }
 
@@ -25,7 +27,7 @@ Future<void> main() async {
   try {
     await notificationGateway.initialize();
   } catch (e) {
-    debugPrint('Pusula bildirim kanalları başlatılamadı: $e');
+    debugPrint('Pusula bildirim kanalları başlatılamadı (${e.runtimeType})');
   }
 
   runApp(
@@ -46,16 +48,24 @@ class PusulaApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(pusulaControllerProvider);
-    final isDark = state.settings.darkMode;
+    final themePrefs = ref.watch(
+      pusulaControllerProvider.select(
+        (s) => (
+          darkMode: s.settings.darkMode,
+          simplifyAnimations: s.settings.shouldSimplifyAnimations,
+        ),
+      ),
+    );
+
+    final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
     return MaterialApp(
       title: 'Pusula',
       debugShowCheckedModeBanner: false,
       theme: GunduzTheme.light(),
       darkTheme: GunduzTheme.dark(),
-      themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
-      themeAnimationDuration: state.settings.shouldSimplifyAnimations
+      themeMode: themePrefs.darkMode ? ThemeMode.dark : ThemeMode.light,
+      themeAnimationDuration: (themePrefs.simplifyAnimations || disableAnim)
           ? Duration.zero
           : const Duration(milliseconds: 200),
       home: const PusulaHomeShell(),
@@ -70,7 +80,7 @@ class PusulaHomeShell extends ConsumerStatefulWidget {
   ConsumerState<PusulaHomeShell> createState() => _PusulaHomeShellState();
 }
 
-class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
+class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   final TextEditingController _searchController = TextEditingController();
 
@@ -89,7 +99,21 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(pusulaControllerProvider.notifier).onAppResumed());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     super.dispose();
   }
@@ -105,7 +129,31 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(pusulaControllerProvider);
+    ref.listen<String>(searchQueryProvider, (_, next) {
+      if (_searchController.text != next) {
+        _searchController.value = TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: next.length),
+        );
+      }
+    });
+
+    final shellState = ref.watch(
+      pusulaControllerProvider.select(
+        (s) => (
+          isLoading: s.isLoading,
+          scanProgress: s.scanProgress,
+          statusMessage: s.statusMessage,
+          lastRefreshedAt: s.lastRefreshedAt,
+          hasNetworkError: (s.lastScan?.noData ?? false) ||
+              (s.statusMessage?.startsWith('Tarama tamamlanamadı') ?? false),
+          toastVisible: s.toastVisible,
+          toastMessage: s.toastMessage,
+          toastPositive: s.toastPositive,
+          simplifyAnimations: s.settings.shouldSimplifyAnimations,
+        ),
+      ),
+    );
     final controller = ref.read(pusulaControllerProvider.notifier);
     final palette = PusulaPalette.of(context);
     final query = ref.watch(searchQueryProvider);
@@ -113,7 +161,7 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
     final wide = isWideLayout(context);
     final extendedRail = width >= 1180;
     final simplifyAnim =
-        state.settings.shouldSimplifyAnimations || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+        shellState.simplifyAnimations || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
 
     return Scaffold(
       body: SafeArea(
@@ -130,7 +178,7 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
                     onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
                     leading: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: _PhantomAvatarBadge(isLoading: state.isLoading),
+                      child: _PhantomAvatarBadge(isLoading: shellState.isLoading),
                     ),
                     destinations: const [
                       NavigationRailDestination(
@@ -163,15 +211,18 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
                           title: 'Pusula · ${_tabLabels[_selectedIndex]}',
                           searchController: _searchController,
                           query: query,
-                          isLoading: state.isLoading,
-                          statusMessage: state.statusMessage,
+                          isLoading: shellState.isLoading,
+                          scanProgress: shellState.scanProgress,
+                          statusMessage: shellState.statusMessage,
+                          lastRefreshedAt: shellState.lastRefreshedAt,
+                          hasNetworkError: shellState.hasNetworkError,
                           onSearchChanged: _onSearchChanged,
                           onClearSearch: _clearSearch,
                           onRefresh: () => controller.refreshLiveMarketData(forceRefresh: true),
                         ),
-                        if (state.isLoading)
+                        if (shellState.isLoading)
                           LinearProgressIndicator(
-                            value: state.scanProgress,
+                            value: shellState.scanProgress,
                             minHeight: 2,
                             color: palette.accent,
                             backgroundColor: palette.border,
@@ -188,12 +239,21 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
                   _PhantomMobileTopBar(
                     tabs: _tabLabels,
                     selectedIndex: _selectedIndex,
-                    isLoading: state.isLoading,
+                    isLoading: shellState.isLoading,
                     onSelect: (idx) => setState(() => _selectedIndex = idx),
                   ),
-                  if (state.isLoading)
+                  if (shellState.isLoading || shellState.hasNetworkError)
+                    _MobileStatusStrip(
+                      isLoading: shellState.isLoading,
+                      scanProgress: shellState.scanProgress,
+                      statusMessage: shellState.statusMessage,
+                      lastRefreshedAt: shellState.lastRefreshedAt,
+                      hasNetworkError: shellState.hasNetworkError,
+                      onRetry: () => controller.refreshLiveMarketData(forceRefresh: true),
+                    ),
+                  if (shellState.isLoading)
                     LinearProgressIndicator(
-                      value: state.scanProgress,
+                      value: shellState.scanProgress,
                       minHeight: 2,
                       color: palette.accent,
                       backgroundColor: palette.border,
@@ -212,10 +272,10 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
                 alignment: Alignment.topCenter,
                 child: _PhantomToastCapsule(
                   key: const Key('phantom_toast_capsule'),
-                  visible: state.toastVisible && (state.toastMessage?.isNotEmpty ?? false),
-                  message: state.toastMessage ?? '',
-                  positive: state.toastPositive,
-                  isLoading: state.isLoading,
+                  visible: shellState.toastVisible && (shellState.toastMessage?.isNotEmpty ?? false),
+                  message: shellState.toastMessage ?? '',
+                  positive: shellState.toastPositive,
+                  isLoading: shellState.isLoading,
                   simplifyAnimations: simplifyAnim,
                   onDismiss: controller.dismissToast,
                 ),
@@ -231,7 +291,7 @@ class _PusulaHomeShellState extends ConsumerState<PusulaHomeShell> {
                 child: _PhantomBottomSearchBar(
                   searchController: _searchController,
                   query: query,
-                  isLoading: state.isLoading,
+                  isLoading: shellState.isLoading,
                   onSearchChanged: _onSearchChanged,
                   onClearSearch: _clearSearch,
                   onRefresh: () => controller.refreshLiveMarketData(forceRefresh: true),
@@ -251,45 +311,47 @@ class _PhantomAvatarBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
-    return Container(
-      width: 38,
-      height: 38,
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          colors: [Color(0xFF26D07C), Color(0xFFAB9FF2)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+    return ExcludeSemantics(
+      child: Container(
+        width: 38,
+        height: 38,
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            colors: [GunduzColors.profitGreen, GunduzColors.phantomLavender],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
         ),
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          const Icon(Icons.explore_rounded, color: Color(0xFF08080A), size: 22),
-          if (isLoading)
-            const SizedBox(
-              width: 38,
-              height: 38,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Color(0xFFAB9FF2),
-              ),
-            )
-          else
-            Positioned(
-              right: 0,
-              bottom: 0,
-              child: Container(
-                width: 11,
-                height: 11,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: p.profit,
-                  border: Border.all(color: p.background, width: 1.8),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            const Icon(Icons.explore_rounded, color: GunduzColors.darkBackground, size: 22),
+            if (isLoading)
+              const SizedBox(
+                width: 38,
+                height: 38,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: GunduzColors.phantomLavender,
+                ),
+              )
+            else
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  width: 11,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: p.profit,
+                    border: Border.all(color: p.background, width: 1.8),
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -312,28 +374,26 @@ class _PhantomMobileTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
       child: Row(
         children: [
           _PhantomAvatarBadge(isLoading: isLoading),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           Expanded(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Row(
-                children: [
-                  for (var i = 0; i < tabs.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 6),
-                    _PillTabItem(
+            child: Row(
+              children: [
+                for (var i = 0; i < tabs.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 4),
+                  Expanded(
+                    child: _PillTabItem(
                       label: tabs[i],
                       selected: selectedIndex == i,
                       palette: p,
                       onTap: () => onSelect(i),
                     ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ],
@@ -358,28 +418,40 @@ class _PillTabItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bg = selected ? palette.accent : palette.card;
-    final fg = selected ? (palette.isDark ? const Color(0xFF08080A) : Colors.white) : palette.textDim;
+    final fg = selected ? (palette.isDark ? GunduzColors.darkBackground : Colors.white) : palette.textDim;
 
     return Semantics(
       button: true,
       selected: selected,
+      label: label,
+      excludeSemantics: true,
       child: InkWell(
         borderRadius: BorderRadius.circular(999),
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-            border: selected ? null : Border.all(color: palette.border.withValues(alpha: 0.65)),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-              color: fg,
-              letterSpacing: -0.1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          child: Center(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(999),
+                border: selected ? null : Border.all(color: palette.border.withValues(alpha: 0.65)),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    color: fg,
+                    letterSpacing: -0.1,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -394,7 +466,10 @@ class _PhantomWideHeader extends StatelessWidget {
     required this.searchController,
     required this.query,
     required this.isLoading,
+    required this.scanProgress,
     required this.statusMessage,
+    required this.lastRefreshedAt,
+    required this.hasNetworkError,
     required this.onSearchChanged,
     required this.onClearSearch,
     required this.onRefresh,
@@ -404,7 +479,10 @@ class _PhantomWideHeader extends StatelessWidget {
   final TextEditingController searchController;
   final String query;
   final bool isLoading;
+  final double? scanProgress;
   final String? statusMessage;
+  final DateTime? lastRefreshedAt;
+  final bool hasNetworkError;
   final ValueChanged<String> onSearchChanged;
   final VoidCallback onClearSearch;
   final VoidCallback onRefresh;
@@ -412,21 +490,70 @@ class _PhantomWideHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
+    final progressPct = scanProgress != null ? ' (%${(scanProgress! * 100).round()})' : '';
+    final refreshSuffix = (!isLoading && lastRefreshedAt != null)
+        ? ' · Son yenileme: ${Fmt.clockTrt(lastRefreshedAt!)} TRT'
+        : '';
+    final displayStatus = isLoading
+        ? '${statusMessage ?? 'Piyasa taranıyor…'}$progressPct'
+        : statusMessage != null
+            ? '${statusMessage!}$refreshSuffix'
+            : (lastRefreshedAt != null ? 'Son yenileme: ${Fmt.dateTimeTrt(lastRefreshedAt!)} TRT' : null);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 14, 28, 8),
       child: Row(
         children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+          Flexible(
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+              ),
+            ),
           ),
           const SizedBox(width: 16),
-          if (statusMessage != null)
+          if (displayStatus != null)
             Expanded(
-              child: Text(
-                statusMessage!,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.textDim),
+              child: Row(
+                children: [
+                  if (hasNetworkError && !isLoading) ...[
+                    ExcludeSemantics(child: Icon(Icons.cloud_off_outlined, size: 15, color: p.coral)),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Semantics(
+                      liveRegion: isLoading || hasNetworkError,
+                      child: Tooltip(
+                        message: displayStatus,
+                        child: Text(
+                          displayStatus,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: hasNetworkError && !isLoading ? p.coral : p.textDim,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (hasNetworkError && !isLoading) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      key: const Key('btn_header_retry_scan'),
+                      onPressed: onRefresh,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      child: const Text('Tekrar Dene', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ],
               ),
             )
           else
@@ -446,6 +573,92 @@ class _PhantomWideHeader extends StatelessWidget {
             isLoading: isLoading,
             onPressed: onRefresh,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MobileStatusStrip extends StatelessWidget {
+  const _MobileStatusStrip({
+    required this.isLoading,
+    required this.scanProgress,
+    required this.statusMessage,
+    required this.lastRefreshedAt,
+    required this.hasNetworkError,
+    required this.onRetry,
+  });
+
+  final bool isLoading;
+  final double? scanProgress;
+  final String? statusMessage;
+  final DateTime? lastRefreshedAt;
+  final bool hasNetworkError;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = PusulaPalette.of(context);
+    final progressPct = scanProgress != null ? ' %${(scanProgress! * 100).round()}' : '';
+    final label = isLoading
+        ? '${statusMessage ?? 'Piyasa taranıyor…'}$progressPct'
+        : hasNetworkError
+            ? 'Veri alınamadı · İnterneti kontrol edip tekrar deneyin'
+            : (lastRefreshedAt != null ? 'Son yenileme: ${Fmt.dateTimeTrt(lastRefreshedAt!)} TRT' : '');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: Icon(
+              isLoading
+                  ? Icons.radar_rounded
+                  : (hasNetworkError ? Icons.cloud_off_outlined : Icons.schedule_rounded),
+              size: 13,
+              color: isLoading ? p.accent : (hasNetworkError ? p.coral : p.textDim),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: isLoading ? p.accent : (hasNetworkError ? p.coral : p.textDim),
+                ),
+              ),
+            ),
+          ),
+          if (hasNetworkError && !isLoading)
+            Semantics(
+              button: true,
+              label: 'Piyasa taramasını tekrar dene',
+              excludeSemantics: true,
+              child: InkWell(
+                key: const Key('btn_mobile_retry_scan'),
+                onTap: onRetry,
+                borderRadius: BorderRadius.circular(999),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: Center(
+                    widthFactor: 1.0,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Text(
+                        'Tekrar Dene',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: p.accent),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -475,8 +688,10 @@ class _PhantomToastCapsule extends StatelessWidget {
     final p = PusulaPalette.of(context);
     final duration = simplifyAnimations ? Duration.zero : const Duration(milliseconds: 280);
     final badgeColor = isLoading ? p.accent : (positive ? p.profit : p.loss);
+    final badgeFg = p.isDark ? GunduzColors.darkBackground : Colors.white;
+    final statusPrefix = isLoading ? 'Durum' : (positive ? 'Başarılı' : 'Uyarı');
 
-    return IgnorePointer(
+    final capsule = IgnorePointer(
       ignoring: !visible,
       child: AnimatedSlide(
         offset: visible ? Offset.zero : const Offset(0, -1.5),
@@ -491,9 +706,10 @@ class _PhantomToastCapsule extends StatelessWidget {
               onTap: onDismiss,
               borderRadius: BorderRadius.circular(24),
               child: Container(
+                constraints: const BoxConstraints(minHeight: 48),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
-                  color: p.isDark ? const Color(0xFF1E1E26) : p.card,
+                  color: p.isDark ? p.subtle : p.card,
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(color: p.border.withValues(alpha: 0.85)),
                   boxShadow: [
@@ -514,14 +730,14 @@ class _PhantomToastCapsule extends StatelessWidget {
                       child: Icon(
                         isLoading ? Icons.radar_rounded : (positive ? Icons.check_rounded : Icons.error_outline),
                         size: 15,
-                        color: const Color(0xFF08080A),
+                        color: badgeFg,
                       ),
                     ),
                     const SizedBox(width: 9),
                     Flexible(
                       child: Text(
                         message,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 13,
@@ -538,6 +754,19 @@ class _PhantomToastCapsule extends StatelessWidget {
           ),
         ),
       ),
+    );
+
+    if (!visible) {
+      return ExcludeSemantics(child: capsule);
+    }
+
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      button: true,
+      label: '$statusPrefix: $message. Kapatmak için dokunun',
+      excludeSemantics: true,
+      child: capsule,
     );
   }
 }
@@ -613,35 +842,52 @@ class _SearchPillField extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
     return Container(
-      height: 48,
+      constraints: const BoxConstraints(minHeight: 48),
       decoration: BoxDecoration(
-        color: p.isDark ? const Color(0xFF16161E).withValues(alpha: 0.94) : p.card,
+        color: p.isDark ? p.card.withValues(alpha: 0.94) : p.card,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: p.border.withValues(alpha: 0.85)),
+        border: Border.all(
+          color: query.isNotEmpty ? p.accent.withValues(alpha: 0.75) : p.border.withValues(alpha: 0.85),
+        ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.only(left: 14, right: 2),
       child: Row(
         children: [
-          Icon(Icons.search_rounded, size: 20, color: p.textDim),
+          ExcludeSemantics(
+            child: Icon(Icons.search_rounded, size: 20, color: query.isNotEmpty ? p.accent : p.textDim),
+          ),
           const SizedBox(width: 8),
           Expanded(
-            child: TextField(
-              key: const Key('input_global_search'),
-              controller: controller,
-              onChanged: onChanged,
-              style: TextStyle(fontSize: 14, color: p.text, fontWeight: FontWeight.w600),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: 'BIST veya Kripto ara…',
-                hintStyle: TextStyle(fontSize: 14, color: p.textDim, fontWeight: FontWeight.w500),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Center(
+                child: Semantics(
+                  label: 'BIST veya Kripto ara',
+                  child: TextField(
+                    key: const Key('input_global_search'),
+                    controller: controller,
+                    onChanged: onChanged,
+                    style: TextStyle(fontSize: 14, color: p.text, fontWeight: FontWeight.w600),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                      border: InputBorder.none,
+                      hintText: 'BIST veya Kripto ara…',
+                      hintStyle: TextStyle(fontSize: 14, color: p.textDim, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
           if (query.isNotEmpty)
-            GestureDetector(
-              onTap: onClear,
-              child: Icon(Icons.close_rounded, size: 18, color: p.textDim),
+            IconButton(
+              key: const Key('btn_clear_global_search'),
+              onPressed: onClear,
+              tooltip: 'Aramayı temizle',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.close_rounded, size: 18, color: p.textDim),
             ),
         ],
       ),
@@ -661,35 +907,41 @@ class _LavenderRefreshCircle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PusulaPalette.of(context);
-    final fg = p.isDark ? const Color(0xFF08080A) : Colors.white;
-    return Tooltip(
-      message: 'Canlı BIST ve Kripto Fiyatlarını Yenile',
-      child: InkWell(
-        key: const Key('btn_refresh_live_data'),
-        onTap: isLoading ? null : onPressed,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: p.accent,
-            boxShadow: [
-              BoxShadow(
-                color: p.accent.withValues(alpha: 0.32),
-                blurRadius: 14,
-                offset: const Offset(0, 4),
-              ),
-            ],
+    final fg = p.isDark ? GunduzColors.darkBackground : Colors.white;
+    return Semantics(
+      button: true,
+      enabled: !isLoading,
+      label: isLoading ? 'Piyasa taranıyor' : 'Canlı BIST ve Kripto Fiyatlarını Yenile',
+      excludeSemantics: true,
+      child: Tooltip(
+        message: 'Canlı BIST ve Kripto Fiyatlarını Yenile',
+        child: InkWell(
+          key: const Key('btn_refresh_live_data'),
+          onTap: isLoading ? null : onPressed,
+          borderRadius: BorderRadius.circular(999),
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: p.accent,
+              boxShadow: [
+                BoxShadow(
+                  color: p.accent.withValues(alpha: 0.32),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: isLoading
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.2, color: fg),
+                  )
+                : Icon(Icons.radar_rounded, size: 24, color: fg),
           ),
-          alignment: Alignment.center,
-          child: isLoading
-              ? SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2.2, color: fg),
-                )
-              : Icon(Icons.radar_rounded, size: 24, color: fg),
         ),
       ),
     );

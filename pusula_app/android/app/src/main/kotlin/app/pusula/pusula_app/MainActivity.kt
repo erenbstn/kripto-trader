@@ -1,5 +1,6 @@
 package app.pusula.pusula_app
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,13 +9,17 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -29,8 +34,13 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQ_POST_NOTIFICATIONS = 4101
+    }
+
     private val channelName = "app.pusula/background"
     private val updateChannelName = "app.pusula/update"
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -48,7 +58,7 @@ class MainActivity : FlutterActivity() {
                                 )
                             )
                         } catch (e: Exception) {
-                            result.error("VERSION_ERROR", e.message, null)
+                            result.error("VERSION_ERROR", "Sürüm okunamadı (${e.javaClass.simpleName}).", null)
                         }
                     }
                     "getUpdateCacheDir" -> {
@@ -85,9 +95,27 @@ class MainActivity : FlutterActivity() {
                         }
                         try {
                             val updatesRoot = File(cacheDir, "updates").canonicalFile
+                            val rootPrefix = updatesRoot.path.let {
+                                if (it.endsWith(File.separator)) it else it + File.separator
+                            }
                             val apkFile = File(path).canonicalFile
-                            if (!apkFile.path.startsWith(updatesRoot.path) || !apkFile.exists() || !apkFile.name.endsWith(".apk")) {
+                            if (!apkFile.path.startsWith(rootPrefix) ||
+                                !apkFile.isFile ||
+                                apkFile.length() <= 4L ||
+                                !apkFile.name.endsWith(".apk", ignoreCase = true)
+                            ) {
                                 result.error("INVALID_FILE", "APK dosyası doğrulanamadı.", null)
+                                return@setMethodCallHandler
+                            }
+                            val header = ByteArray(4)
+                            val readBytes = apkFile.inputStream().use { it.read(header) }
+                            val isZipArchive = readBytes == 4 &&
+                                header[0] == 0x50.toByte() &&
+                                header[1] == 0x4B.toByte() &&
+                                header[2] == 0x03.toByte() &&
+                                header[3] == 0x04.toByte()
+                            if (!isZipArchive) {
+                                result.error("INVALID_FILE", "APK arşivi doğrulanamadı.", null)
                                 return@setMethodCallHandler
                             }
                             val uri = FileProvider.getUriForFile(
@@ -103,7 +131,7 @@ class MainActivity : FlutterActivity() {
                             startActivity(intent)
                             result.success(true)
                         } catch (e: Exception) {
-                            result.error("INSTALL_ERROR", e.message, null)
+                            result.error("INSTALL_ERROR", "APK kurulumu başlatılamadı (${e.javaClass.simpleName}).", null)
                         }
                     }
                     else -> result.notImplemented()
@@ -165,8 +193,34 @@ class MainActivity : FlutterActivity() {
                             ensureChannels()
                             result.success(true)
                         }
+                        "areNotificationsEnabled" -> {
+                            result.success(hasNotificationPermission(applicationContext))
+                        }
+                        "requestNotificationPermission" -> {
+                            ensureChannels()
+                            if (hasNotificationPermission(applicationContext)) {
+                                result.success(true)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                pendingNotificationPermissionResult?.success(false)
+                                pendingNotificationPermissionResult = result
+                                ActivityCompat.requestPermissions(
+                                    this,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    REQ_POST_NOTIFICATIONS
+                                )
+                            } else {
+                                result.success(false)
+                            }
+                        }
+                        "openNotificationSettings" -> {
+                            result.success(openAppNotificationSettings())
+                        }
                         "showLocalNotification" -> {
                             ensureChannels()
+                            if (!hasNotificationPermission(applicationContext)) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
                             val id = call.argument<Number>("id")?.toInt() ?: 1000
                             val chId = call.argument<String>("channelId") ?: "pusula_signal"
                             val title = call.argument<String>("title") ?: "Pusula"
@@ -174,7 +228,7 @@ class MainActivity : FlutterActivity() {
                             val high = call.argument<Boolean>("highPriority") ?: false
                             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                             val notif = NotificationCompat.Builder(applicationContext, chId)
-                                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                                .setSmallIcon(R.drawable.ic_stat_pusula)
                                 .setContentTitle(title)
                                 .setContentText(body)
                                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -186,6 +240,24 @@ class MainActivity : FlutterActivity() {
                             nm.notify(id, notif)
                             result.success(true)
                         }
+                        "clearLocalArtifacts" -> {
+                            applicationContext.getSharedPreferences("pusula_bg", Context.MODE_PRIVATE)
+                                .edit()
+                                .clear()
+                                .apply()
+                            WorkManager.getInstance(applicationContext).cancelUniqueWork("pusula_periodic_scan")
+                            applicationContext.stopService(Intent(applicationContext, PusulaLiveMonitorService::class.java))
+                            cancelAlarm(101, "sunday_report")
+                            cancelAlarm(102, "bist_open")
+                            cancelAlarm(103, "bist_close")
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            nm.cancelAll()
+                            val updatesDir = File(cacheDir, "updates")
+                            if (updatesDir.exists()) {
+                                updatesDir.deleteRecursively()
+                            }
+                            result.success(true)
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (_: Throwable) {
@@ -194,6 +266,43 @@ class MainActivity : FlutterActivity() {
                     result.success(false)
                 }
             }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val pending = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED &&
+                hasNotificationPermission(applicationContext)
+            pending?.success(granted)
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun openAppNotificationSettings(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun ensureChannels() {
@@ -243,6 +352,39 @@ class MainActivity : FlutterActivity() {
             // Kesin alarm izni veya OEM kısıtlamasında sessizce geri çekil.
         }
     }
+
+    private fun cancelAlarm(requestCode: Int, kind: String) {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val intent = Intent(applicationContext, PusulaAlarmReceiver::class.java).apply {
+                putExtra("alarm_kind", kind)
+            }
+            val pi = PendingIntent.getBroadcast(
+                applicationContext,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                am.cancel(pi)
+                pi.cancel()
+            }
+        } catch (_: Throwable) {
+            // İptal hatası silme işlemini engellememeli.
+        }
+    }
+}
+
+internal fun hasNotificationPermission(context: Context): Boolean {
+    val nmEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        return granted && nmEnabled
+    }
+    return nmEnabled
 }
 
 class PusulaPeriodicScanWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
@@ -258,6 +400,7 @@ class PusulaPeriodicScanWorker(context: Context, params: WorkerParameters) : Wor
 
 class PusulaAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        if (!hasNotificationPermission(context)) return
         val kind = intent?.getStringExtra("alarm_kind") ?: "scheduled"
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = if (kind == "sunday_report") "pusula_report" else "pusula_system"
@@ -276,7 +419,7 @@ class PusulaAlarmReceiver : BroadcastReceiver() {
             else -> "Pusula zamanlı kontrol" to "Piyasa durumu kontrol edildi."
         }
         val notif = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_pusula)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
@@ -296,7 +439,7 @@ class PusulaLiveMonitorService : Service() {
             nm.createNotificationChannel(ch)
         }
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setSmallIcon(R.drawable.ic_stat_pusula)
             .setContentTitle("Pusula Canlı İzleme Aktif")
             .setContentText("Açık sinyaller ve kurulumlar 1 dk aralıkla yerel olarak izleniyor.")
             .setOngoing(true)
@@ -307,6 +450,16 @@ class PusulaLiveMonitorService : Service() {
         } else {
             startForeground(9001, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 }

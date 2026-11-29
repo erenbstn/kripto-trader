@@ -70,21 +70,15 @@ class ScanRunner {
   }) async {
     final watchedCrypto = buildWatchedCryptoForScan(settings);
     final watchedBist = buildWatchedBistForScan(settings);
-    PusulaHttpFetcher? fetcher;
-    final MarketDataService data;
-    if (dataServiceFactory != null) {
-      data = dataServiceFactory!();
-    } else {
-      fetcher = PusulaHttpFetcher();
-      data = MarketDataService(
-        providers: [BinanceProvider(fetcher), YahooProvider(fetcher), IsYatirimProvider(fetcher)],
-        cache: storage.candleCache,
-        limiter: watchedBist.length > 25
-            ? RateLimiter(minGap: const Duration(milliseconds: 90), clock: _clock)
-            : RateLimiter(clock: _clock),
-        clock: _clock,
-      );
-    }
+    final dataBundle = createMarketDataService(
+      cache: storage.candleCache,
+      clock: _clock,
+      dataServiceFactory: dataServiceFactory,
+      limiterMinGap: watchedBist.length > 25
+          ? const Duration(milliseconds: 90)
+          : const Duration(milliseconds: 350),
+    );
+    final data = dataBundle.service;
 
     try {
       final scanner = MarketScanner(data: data, journal: storage.journalStore, clock: _clock);
@@ -120,7 +114,10 @@ class ScanRunner {
       // o hafta önerilmiş ve ileriye dönük izlenmiş kayıtlardan hesaplanır.
       final weekStart = weekStartUtc(now);
       final reportId = reportIdFor(weekStart);
-      final hadReport = (await storage.reportStore.allReports()).any((r) => r.id == reportId);
+      final reportStore = storage.reportStore;
+      final hadReport = reportStore is SqliteWeeklyReportStore
+          ? await reportStore.exists(reportId)
+          : (await reportStore.allReports()).any((r) => r.id == reportId);
       final activeBefore = await storage.journalStore.activeSignals();
       final generator = WeeklyReportGenerator(
         journalStore: storage.journalStore,
@@ -168,50 +165,18 @@ class ScanRunner {
         health: data.health,
       );
     } finally {
-      fetcher?.close();
+      dataBundle.close();
     }
   }
 
-  List<LiveMarketQuote> _cryptoQuotes(ScanOutcome outcome, DateTime now, List<Instrument> watchedCrypto) {
-    final out = <LiveMarketQuote>[];
-    for (final ins in watchedCrypto) {
-      final s = outcome.seriesFor(ins, BarInterval.h1);
-      if (s == null || s.closed.isEmpty) continue;
-      // 24 saat önceki kapanışa göre değişim (yeterli mum yoksa eldeki en eski mum).
-      final c = s.closed;
-      final ref = c.length > 24 ? c[c.length - 25].close : c.first.close;
-      out.add(LiveMarketQuote(
-        instrument: ins,
-        lastPrice: s.lastPrice,
-        changePct: ref > 0 ? (s.lastPrice / ref - 1.0) * 100.0 : 0.0,
-        sourceLabel: s.source == 'yahoo' ? 'Yahoo Finance' : 'Binance Spot',
-        ageMinutes: s.ageAt(now).inMinutes.clamp(0, 99999),
-        isStale: s.stale,
-      ));
-    }
-    return out;
-  }
+  List<LiveMarketQuote> _cryptoQuotes(ScanOutcome outcome, DateTime now, List<Instrument> watchedCrypto) => [
+        for (final ins in watchedCrypto) ?quoteFromCandleSeries(ins, outcome.seriesFor(ins, BarInterval.h1), now: now),
+      ];
 
-  List<LiveMarketQuote> _bistQuotes(ScanOutcome outcome, DateTime now, List<Instrument> watchedBist) {
-    final out = <LiveMarketQuote>[];
-    for (final ins in [BistUniverse.benchmark, ...watchedBist]) {
-      final s = outcome.seriesFor(ins, BarInterval.d1);
-      if (s == null || s.closed.isEmpty) continue;
-      final c = s.closed;
-      // Gün içi fiyat varsa son kapanmış güne, yoksa bir önceki güne göre değişim.
-      final hasIntraday = s.forming != null;
-      final ref = hasIntraday ? c.last.close : (c.length >= 2 ? c[c.length - 2].close : c.last.close);
-      out.add(LiveMarketQuote(
-        instrument: ins,
-        lastPrice: s.lastPrice,
-        changePct: ref > 0 ? (s.lastPrice / ref - 1.0) * 100.0 : 0.0,
-        sourceLabel: s.source == 'isyatirim' ? 'İş Yatırım (gün sonu)' : 'Yahoo Finance',
-        ageMinutes: s.ageAt(now).inMinutes.clamp(0, 99999),
-        isStale: s.stale,
-      ));
-    }
-    return out;
-  }
+  List<LiveMarketQuote> _bistQuotes(ScanOutcome outcome, DateTime now, List<Instrument> watchedBist) => [
+        for (final ins in [BistUniverse.benchmark, ...watchedBist])
+          ?quoteFromCandleSeries(ins, outcome.seriesFor(ins, BarInterval.d1), now: now),
+      ];
 
   static String _fmt(double v, Market m) {
     final prefix = m == Market.bist ? '₺' : '\$';
@@ -270,6 +235,12 @@ class ScanRunner {
         dedupKey: 'report_${report.id}',
         settings: effSettings,
       );
+    }
+
+    if (!headless &&
+        coordinator.queuedCount > 0 &&
+        !NotificationCoordinator.isQuietTime(now, settings)) {
+      await coordinator.flushQuietHoursSummary(settings);
     }
   }
 

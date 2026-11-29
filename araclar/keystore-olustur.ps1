@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Android Release APK güncellemelerinin telefonundaki mevcut verileri silmeden
   üstüne kurulabilmesi için tek seferlik kişisel imza anahtarı (keystore) üretir.
@@ -48,7 +48,7 @@ keyPassword=$pass
 
 $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($jksPath))
 $b64Out = Join-Path $androidDir "github-secret-base64.txt"
-Set-Content -Path $b64Out -Value $b64 -Encoding UTF8
+[IO.File]::WriteAllText($b64Out, $b64, [Text.UTF8Encoding]::new($false))
 
 Write-Host ""
 Write-Host "Kişisel keystore oluşturuldu (Git'e eklenmez):"

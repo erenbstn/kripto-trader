@@ -163,6 +163,10 @@ def execute_paper_buy(
     if risk_doc.get("fingerprint") != fp_order:
         raise BrokerError("Emir parmak izi (fingerprint) risk onayı ile eşleşmiyor!")
 
+    if order.get("qty") is not None and order.get("qty_num") is not None:
+        if abs(float(order["qty"]) - float(order["qty_num"])) > 1e-9:
+            raise BrokerError("Emir miktar alanları (qty ve qty_num) tutarsız!")
+
     pf = load_portfolio(config, path=portfolio_path)
     sym = str(order["symbol"]).upper()
     if any(p.get("symbol") == sym for p in pf["positions"]):
@@ -203,6 +207,8 @@ def execute_paper_buy(
         "symbol": sym,
         "side": "buy",
         "setup": plan.get("setup", "orb"),
+        "interval": plan.get("interval"),
+        "entry_bar_start": plan.get("bar_start"),
         "qty": qty,
         "entry_price": entry_price,
         "current_price": entry_price,
@@ -289,6 +295,8 @@ def close_paper_position(
         "id": pos["id"],
         "symbol": sym,
         "setup": pos.get("setup", "orb"),
+        "interval": pos.get("interval"),
+        "entry_bar_start": pos.get("entry_bar_start"),
         "qty": qty,
         "entry_price": entry_price,
         "exit_price": exit_p,

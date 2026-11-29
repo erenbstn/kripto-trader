@@ -280,22 +280,40 @@ class NewsAnalyzer {
     );
   }
 
+  static String _cleanRssText(String raw) {
+    final decoded = raw
+        .replaceAll('&amp;', '&')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&#39;', "'")
+        .replaceAll('&quot;', '"')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+    return decoded
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   /// Harici XML paketine ihtiyaç duymadan RSS `<item>` başlık ve özetlerini ayıklar.
   static List<({String source, String title, String summary})> parseSimpleRss(String source, String xml) {
+    const maxXmlChars = 2 * 1024 * 1024;
+    const maxItemBlockChars = 16384;
+    final boundedXml = xml.length > maxXmlChars ? xml.substring(0, maxXmlChars) : xml;
     final out = <({String source, String title, String summary})>[];
     final itemRx = RegExp(r'<item\b[^>]*>([\s\S]*?)</item>', caseSensitive: false);
     final titleRx = RegExp(r'<title[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))</title>', caseSensitive: false);
     final descRx =
         RegExp(r'<description[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))</description>', caseSensitive: false);
 
-    for (final m in itemRx.allMatches(xml).take(25)) {
-      final block = m.group(1) ?? '';
+    for (final m in itemRx.allMatches(boundedXml).take(25)) {
+      final rawBlock = m.group(1) ?? '';
+      final block = rawBlock.length > maxItemBlockChars ? rawBlock.substring(0, maxItemBlockChars) : rawBlock;
       final tm = titleRx.firstMatch(block);
       if (tm == null) continue;
-      final title = (tm.group(1) ?? tm.group(2) ?? '').trim();
+      final title = _cleanRssText(tm.group(1) ?? tm.group(2) ?? '');
       if (title.isEmpty) continue;
       final dm = descRx.firstMatch(block);
-      final desc = (dm?.group(1) ?? dm?.group(2) ?? '').trim();
+      final desc = _cleanRssText(dm?.group(1) ?? dm?.group(2) ?? '');
       out.add((
         source: source,
         title: title,

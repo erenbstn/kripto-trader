@@ -55,7 +55,7 @@ class SignalCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -68,19 +68,22 @@ class SignalCard extends StatelessWidget {
                     children: [
                       Wrap(
                         spacing: 6,
-                        runSpacing: 4,
+                        runSpacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           MarketTag(market),
                           Tag(horizon.label, color: p.profit),
-                          Tag('SPOT', color: p.accent),
+                          Tag('SPOT', color: p.textDim, outlined: true),
                           Tag(st.label, color: st.color, icon: st.icon),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        s.instrument.short,
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          s.instrument.short,
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                        ),
                       ),
                       Text(
                         s.strategy.label,
@@ -97,25 +100,35 @@ class SignalCard extends StatelessWidget {
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(color: p.subtle, borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(color: p.subtle, borderRadius: BorderRadius.circular(12)),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Alım: ${Fmt.currencyTry(plan.allocatedTry)} · ${plan.qtyBuyLabel()} AL',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: p.profit),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: p.profit,
+                        fontFeatures: GunduzTheme.tabularFigures,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       'H1: ${plan.qtyT1Label()} sat · H2: ${plan.qtyT2Label()} sat · Stop: ${plan.qtyStopLabel()} sat',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: p.textDim),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.textDim,
+                        fontFeatures: GunduzTheme.tabularFigures,
+                      ),
                     ),
                   ],
                 ),
               ),
             ],
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             PriceLadder(
               market: market,
               stop: s.initialStop,
@@ -141,14 +154,24 @@ class SignalCard extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Text(
                   'Stop başabaş (${Fmt.priceWithCurrency(s.currentStop, market)})',
-                  style: TextStyle(fontSize: 12, color: p.profit, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: p.profit,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: GunduzTheme.tabularFigures,
+                  ),
                 ),
               ),
             Text(
               'Giriş ${Fmt.priceWithCurrency(s.entryZoneLow, market)}–${Fmt.priceWithCurrency(s.entryZoneHigh, market)}'
               ' · Ö/R ${Fmt.number(s.rewardRisk, decimals: 1)}'
               ' · Monte Carlo +${s.confidence.monteCarloScore}/15',
-              style: TextStyle(fontSize: 11.5, color: p.textDim, height: 1.3),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: p.textDim,
+                height: 1.3,
+                fontFeatures: GunduzTheme.tabularFigures,
+              ),
             ),
             if (!compact) ...[
               const SizedBox(height: 5),
@@ -176,9 +199,14 @@ class SignalCard extends StatelessWidget {
                     isStale: s.dataStale,
                   ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   Fmt.ago(s.createdAt, now),
-                  style: TextStyle(fontSize: 11, color: p.textDim),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: p.textDim,
+                    fontFeatures: GunduzTheme.tabularFigures,
+                  ),
                 ),
               ],
             ),

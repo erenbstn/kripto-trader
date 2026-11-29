@@ -14,6 +14,7 @@ gerçekten çalıştırarak (Historical Replay) dürüst olasılıkları hesapla
 
 import datetime
 import json
+import math
 import os
 import random
 import statistics
@@ -30,12 +31,20 @@ class TimeMachineError(Exception):
 def _pct(sorted_arr: list, q: float) -> float:
     if not sorted_arr:
         return 0.0
-    idx = min(len(sorted_arr) - 1, max(0, int(q * len(sorted_arr))))
-    return sorted_arr[idx]
+    q = max(0.0, min(1.0, float(q)))
+    pos = q * (len(sorted_arr) - 1)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return sorted_arr[lo]
+    frac = pos - lo
+    return sorted_arr[lo] + (sorted_arr[hi] - sorted_arr[lo]) * frac
 
 
 def build_ratio_pool(bars: list, session_len: int = 48):
     """Geçmiş 5dk mumları seans dilimlerine göre (o/pc, h/pc, l/pc, c/pc) oran havuzuna dönüştürür."""
+    if session_len <= 0:
+        raise TimeMachineError("session_len pozitif olmalı")
     if len(bars) < 60:
         raise TimeMachineError(f"TimeMachine için en az 60 geçmiş mum gerekli (mevcut: {len(bars)})")
 
@@ -45,13 +54,21 @@ def build_ratio_pool(bars: list, session_len: int = 48):
     hist = bars[:-1]
     for i in range(1, len(hist)):
         pc = hist[i - 1]["c"]
-        if pc <= 0:
+        if not math.isfinite(pc) or pc <= 0:
             continue
         b = hist[i]
+        if (
+            not all(math.isfinite(b[k]) and b[k] > 0 for k in ("o", "h", "l", "c"))
+            or b["h"] < b["l"]
+        ):
+            continue
         ratio_tuple = (b["o"] / pc, b["h"] / pc, b["l"] / pc, b["c"] / pc)
         slot = i % session_len
         pool[slot].append(ratio_tuple)
         all_ratios.append(ratio_tuple)
+
+    if not all_ratios:
+        raise TimeMachineError("Geçerli geçmiş mum oranı üretilemedi")
 
     for s in range(session_len):
         if not pool[s]:
@@ -73,6 +90,14 @@ def simulate_monte_carlo(
     """day-trader-skill/timemachine.py ile birebir aynı Monte Carlo motoru.
     Her adımda önce STOP kontrol edilir, sonra TARGET (muhafazakar kural).
     """
+    if replays <= 0:
+        raise TimeMachineError("replays pozitif olmalı")
+    if bars_to_replay <= 0:
+        raise TimeMachineError("bars_to_replay pozitif olmalı")
+    if not pool or any(not bucket for bucket in pool):
+        raise TimeMachineError("Oran havuzu boş olamaz")
+    if not (math.isfinite(entry) and math.isfinite(stop) and math.isfinite(target)) or entry <= 0 or stop <= 0:
+        raise TimeMachineError("Fiyat değerleri geçersiz")
     is_long = side == "buy"
     risk = (entry - stop) if is_long else (stop - entry)
     if risk <= 0:
@@ -225,7 +250,9 @@ def evaluate_verdict(mc: dict, min_avg_r: float = 0.05):
     """Simülasyon sonucunu R-çarpanına göre başabaş (break-even) oranıyla kıyaslar."""
     pt = mc["p_target"]
     ps = mc["p_stop"]
-    r_target = mc.get("r_at_target") or 1.0
+    r_target = mc.get("r_at_target")
+    if not isinstance(r_target, (int, float)) or not math.isfinite(r_target) or r_target <= 0:
+        r_target = 1.0
     even_share = 1.0 / (1.0 + r_target)  # Örn: 1R için %50, 2R için %33.3
 
     if (pt + ps) <= 0:

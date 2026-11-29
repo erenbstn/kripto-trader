@@ -15,11 +15,22 @@ class NetworkHttpFetcher implements HttpFetcher {
     http.Client? client,
     this.userAgent = 'Mozilla/5.0 (compatible; pusula/0.1)',
     this.sendUserAgent = true,
+    this.allowLoopbackHttp = false,
+    this.maxResponseBytes = 10 * 1024 * 1024,
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
   final String userAgent;
   final bool sendUserAgent;
+  final bool allowLoopbackHttp;
+  final int maxResponseBytes;
+
+  bool _isAllowedUri(Uri uri) {
+    if (uri.userInfo.isNotEmpty) return false;
+    if (uri.scheme == 'https') return true;
+    final host = uri.host.toLowerCase();
+    return allowLoopbackHttp && uri.scheme == 'http' && (host == '127.0.0.1' || host == 'localhost');
+  }
 
   @override
   Future<String> getText(
@@ -27,6 +38,9 @@ class NetworkHttpFetcher implements HttpFetcher {
     Map<String, String>? headers,
     Duration timeout = const Duration(seconds: 15),
   }) async {
+    if (!_isAllowedUri(uri)) {
+      throw HttpFetchException('güvensiz protokol reddedildi (${uri.scheme})');
+    }
     final http.Response resp;
     try {
       resp = await _client
@@ -47,6 +61,10 @@ class NetworkHttpFetcher implements HttpFetcher {
     }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw HttpFetchException('HTTP ${resp.statusCode} (${uri.host})', status: resp.statusCode);
+    }
+    final contentLen = resp.contentLength;
+    if ((contentLen != null && contentLen > maxResponseBytes) || resp.bodyBytes.length > maxResponseBytes) {
+      throw HttpFetchException('yanıt boyutu sınırı aşıldı (${uri.host})');
     }
     return resp.body;
   }

@@ -1,11 +1,27 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pusula_app/src/background/background_scheduler.dart';
 import 'package:pusula_app/src/notifications/notification_engine.dart';
+import 'package:pusula_app/src/state/pusula_controller.dart';
 import 'package:pusula_app/src/storage/app_settings.dart';
 import 'package:pusula_app/src/storage/sqlite_storage.dart';
 import 'package:pusula_core/pusula_core.dart';
 
+class _DelayedDedupStore extends MemoryNotificationStore {
+  _DelayedDedupStore(this.gate);
+  final Completer<void> gate;
+
+  @override
+  Future<bool> hasDedupKey(String dedupKey) async {
+    await gate.future;
+    return super.hasDedupKey(dedupKey);
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('Faz 4 — Yerel Bildirim Biçimlendirici (DEVIR.md 4.4)', () {
     test('Standart Türkçe bildirim biçimleri virgül ondalık ile tam eşleşir', () {
       expect(
@@ -190,6 +206,236 @@ void main() {
       expect(loaded.budgetAmount, 250000);
       expect(loaded.darkMode, isTrue);
       expect(loaded.riskAppetite, RiskAppetite.balanced);
+    });
+
+    test('BackgroundScheduler tekil OEM PlatformException hatasında diğer adımları ve pil durumunu korur', () async {
+      const channel = MethodChannel('app.pusula/bg_resilience_test');
+      var setLiveFail = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async {
+          switch (call.method) {
+            case 'schedulePeriodicScan':
+              return true;
+            case 'scheduleExactAlarms':
+              throw PlatformException(code: 'EXACT_ALARM_DENIED');
+            case 'setLiveMonitor':
+              if (setLiveFail) {
+                throw PlatformException(code: 'FGS_NOT_ALLOWED');
+              }
+              return true;
+            case 'isIgnoringBatteryOptimizations':
+              return true;
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+
+      final scheduler = BackgroundScheduler(channel: channel, isWebOverride: false);
+      final snap = await scheduler.syncSchedule(liveMonitorEnabled: true);
+      expect(snap.batteryOptimizationIgnored, isTrue);
+      expect(snap.liveMonitorActive, isTrue);
+
+      setLiveFail = true;
+      final deniedSnap = await scheduler.syncSchedule(liveMonitorEnabled: true);
+      expect(deniedSnap.liveMonitorActive, isFalse);
+      expect(deniedSnap.batteryOptimizationIgnored, isTrue);
+    });
+
+    test('FlutterLocalNotificationGateway eşzamanlı initialize çağrılarını tekilleştirir', () async {
+      const channel = MethodChannel('app.pusula/notif_init_test');
+      var initCalls = 0;
+      final gate = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async {
+          if (call.method == 'initNotificationChannels') {
+            initCalls++;
+            await gate.future;
+            return true;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+
+      final gw = FlutterLocalNotificationGateway(channel: channel, isWebOverride: false);
+      final f1 = gw.initialize();
+      final f2 = gw.initialize();
+      gate.complete();
+      await Future.wait([f1, f2]);
+
+      expect(initCalls, 1);
+    });
+
+    test('NotificationCoordinator eşzamanlı dedupKey yarışını engeller ve günlük sınırı yeniden başlatmada korur',
+        () async {
+      final now = DateTime.utc(2026, 4, 15, 11, 0);
+      final gate = Completer<void>();
+      final delayedStore = _DelayedDedupStore(gate);
+      final coord = NotificationCoordinator(
+        gateway: MemoryNotificationGateway(),
+        store: delayedStore,
+        clock: () => now,
+      );
+      const settings = AppSettings(quietHoursEnabled: false, maxDailyNotifications: 2);
+
+      final f1 = coord.dispatch(
+        channel: NotificationChannelType.signal,
+        title: 'BTC',
+        body: 'Kurulum',
+        dedupKey: 'race_key',
+        settings: settings,
+      );
+      final f2 = coord.dispatch(
+        channel: NotificationChannelType.signal,
+        title: 'BTC',
+        body: 'Kurulum',
+        dedupKey: 'race_key',
+        settings: settings,
+      );
+      gate.complete();
+      final decisions = await Future.wait([f1, f2]);
+      expect(decisions, containsAll([NotificationDecision.sentImmediately, NotificationDecision.droppedDuplicate]));
+
+      // İkinci farklı bildirimle günlük limit (2) dolsun
+      final d2 = await coord.dispatch(
+        channel: NotificationChannelType.outcome,
+        title: 'ETH',
+        body: 'Hedef',
+        dedupKey: 'day_key_2',
+        settings: settings,
+      );
+      expect(d2, NotificationDecision.sentImmediately);
+
+      // Yeniden başlatma simülasyonu: yeni koordinatör günlük sayıyı depodan devralır
+      final restarted = NotificationCoordinator(
+        gateway: MemoryNotificationGateway(),
+        store: delayedStore,
+        clock: () => now.add(const Duration(minutes: 5)),
+      );
+      await restarted.hydrateFromStore();
+      final capped = await restarted.dispatch(
+        channel: NotificationChannelType.signal,
+        title: 'SOL',
+        body: 'Üçüncü',
+        dedupKey: 'day_key_3',
+        settings: settings,
+      );
+      expect(capped, NotificationDecision.droppedDailyCap);
+
+      // clearAll() bellek içi kuyruk/dedup/geçmiş ve kalıcı depoyu birlikte temizler
+      await restarted.clearAll();
+      expect(restarted.recentNotifications, isEmpty);
+      expect(restarted.queuedCount, 0);
+      expect(await delayedStore.recent(), isEmpty);
+      final afterClear = await restarted.dispatch(
+        channel: NotificationChannelType.signal,
+        title: 'BTC',
+        body: 'Yeni',
+        dedupKey: 'race_key',
+        settings: settings,
+      );
+      expect(afterClear, NotificationDecision.sentImmediately);
+    });
+
+    test('BackgroundScheduler.clearLocalArtifacts platform kanalını güvenli çağırır', () async {
+      const channel = MethodChannel('app.pusula/bg_clear_test');
+      var called = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async {
+          if (call.method == 'clearLocalArtifacts') {
+            called = true;
+            return true;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+
+      final scheduler = BackgroundScheduler(channel: channel, isWebOverride: false);
+      expect(await scheduler.clearLocalArtifacts(), isTrue);
+      expect(called, isTrue);
+    });
+
+    test('FlutterLocalNotificationGateway Android 13+ bildirim izni ve ayarlar kanallarını çağırır', () async {
+      const channel = MethodChannel('app.pusula/notif_perm_test');
+      var enabled = false;
+      var requested = false;
+      var openedSettings = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        (call) async {
+          switch (call.method) {
+            case 'initNotificationChannels':
+              return true;
+            case 'areNotificationsEnabled':
+              return enabled;
+            case 'requestNotificationPermission':
+              requested = true;
+              enabled = true;
+              return true;
+            case 'openNotificationSettings':
+              openedSettings = true;
+              return true;
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+
+      final gw = FlutterLocalNotificationGateway(channel: channel, isWebOverride: false);
+      expect(await gw.areNotificationsEnabled(), isFalse);
+      expect(await gw.requestPermission(), isTrue);
+      expect(requested, isTrue);
+      expect(await gw.areNotificationsEnabled(), isTrue);
+      expect(await gw.openNotificationSettings(), isTrue);
+      expect(openedSettings, isTrue);
+    });
+
+    test('PusulaController bildirim izni kapalıyken önce izin ister, kalıcı redde ayarları açar', () async {
+      final gw = MemoryNotificationGateway(notificationsEnabled: false, permissionGrantResult: false);
+      final ctrl = PusulaController(
+        storage: StorageBundle.inMemory(),
+        notificationGateway: gw,
+        demoSeed: false,
+        enableLiveNetwork: false,
+        clock: () => DateTime.utc(2026, 4, 15, 11, 0), // 14:00 TRT (sessiz saat dışı)
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.ready;
+
+      expect(ctrl.state.notificationsEnabled, isFalse);
+
+      await ctrl.triggerSampleNotification();
+      expect(gw.requestPermissionCalls, 1);
+      expect(ctrl.state.notificationsEnabled, isFalse);
+      expect(ctrl.state.recentNotifications, isEmpty);
+      expect(ctrl.state.statusMessage, contains('Bildirim izni kapalı'));
+
+      // İkinci istekte sistem bildirim ayarlarına yönlendirir
+      await ctrl.requestNotificationPermission();
+      expect(gw.openSettingsCalls, 1);
+
+      // Kullanıcı ayarlardan izni açıp döndüğünde onAppResumed durumu günceller
+      gw.notificationsEnabled = true;
+      await ctrl.onAppResumed();
+      expect(ctrl.state.notificationsEnabled, isTrue);
+
+      await ctrl.triggerSampleNotification();
+      expect(ctrl.state.recentNotifications.length, 1);
     });
   });
 }
