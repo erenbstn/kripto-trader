@@ -1,7 +1,7 @@
 name: pusula_app
 description: "Pusula — Borsa İstanbul ve Kripto Kişisel Yatırım Asistanı (Yalnızca yerel analiz ve bildirim)."
 publish_to: 'none'
-version: 1.1.1+6
+version: 1.1.2+7
 environment:
   sdk: ^3.13.7
 

@@ -130,7 +130,7 @@ jobs:
         with:
           name: r8-mapping-${{ steps.ver.outputs.tag }}
           path: pusula_app/build/app/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 90
 
       - name: GitHub Release yayımla
